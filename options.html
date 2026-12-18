@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Settings · Tab Packs</title>
+    <link rel="icon" href="icons/icon32.png" />
+    <link rel="preload" href="fonts/inter-var-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="fonts/playfair-var-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="family.css" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <header class="masthead">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 16 16" width="20" height="20"><rect class="mk-ink" x="6" y="2" width="8" height="8" rx="1"/><rect class="mk-ink mk-gap" x="2" y="6" width="9" height="8" rx="1"/><path class="mk-paper" d="M3 10h1v-.5q0-.5.5-.5h2q.5 0 .5.5v.5h3v3H3z"/><path class="mk-copper" d="M4 11h4v1H4z"/></svg></span>
+      <span class="name">Tab Packs</span><span class="rule"></span>
+    </header>
+    <main>
+      <h1>Settings</h1>
+      <fieldset id="preferences" disabled>
+        <legend class="visually-hidden">Tab Packs settings</legend>
+        <section>
+          <h2>Saved packs</h2>
+          <label>
+            <span>Filter packs<small>Press / to search pack names, page titles and URLs.</small></span>
+            <input type="checkbox" id="filterPacks" />
+          </label>
+          <label>
+            <span>Rename packs<small>Edit a pack’s name in the popup.</small></span>
+            <input type="checkbox" id="renamePacks" />
+          </label>
+          <label>
+            <span>Pack order<small>In manual order, drag a pack or use the arrow keys on its handle.</small></span>
+            <select id="sortPacks">
+              <option value="manual">Manual</option>
+              <option value="name">Name</option>
+              <option value="recent">Recently opened</option>
+            </select>
+          </label>
+          <label>
+            <span>Undo deletes<small>Recover deleted packs and links for 15 seconds.</small></span>
+            <input type="checkbox" id="undoDeletes" />
+          </label>
+        </section>
+        <section>
+          <h2>Saving tabs</h2>
+          <label>
+            <span>Remember pinned tabs<small>Remember your “Include pinned tabs” choice in the popup.</small></span>
+            <input type="checkbox" id="rememberPinned" />
+          </label>
+          <label>
+            <span>Include pinned tabs when saving<small>Check “Include pinned tabs” in the popup.</small></span>
+            <input type="checkbox" id="includePinned" />
+          </label>
+          <label>
+            <span>Read page titles<small>Allow access to all sites to find better titles when saving tabs.</small></span>
+            <input type="checkbox" id="richTitles" />
+          </label>
+          <label>
+            <span>Never close listed sites<small>Save these tabs in the pack and leave them open.</small></span>
+            <input type="checkbox" id="neverClose" />
+          </label>
+          <label class="sites">
+            <span>Sites to keep open<small>Enter one site per line. Each entry includes its subdomains.</small></span>
+            <textarea id="neverCloseSites" rows="3" spellcheck="false" placeholder="mail.example.com"></textarea>
+          </label>
+        </section>
+        <section>
+          <h2>Adding tabs to a saved pack</h2>
+          <label>
+            <span>Include pinned tabs when adding<small>Include pins when adding tabs to an existing pack.</small></span>
+            <input type="checkbox" id="addIncludePinned" />
+          </label>
+          <label>
+            <span>Expand “Add tabs to a saved pack”<small>The popup remembers when you open or close this section.</small></span>
+            <input type="checkbox" id="addToPackOpen" />
+          </label>
+        </section>
+        <section>
+          <h2>Opening tabs</h2>
+          <label>
+            <span>Ask before opening many tabs<small>Confirm large groups of tabs in packs and Porter.</small></span>
+            <input type="checkbox" id="confirmMany" />
+          </label>
+          <label>
+            <span>Tab limit<small>Ask when the number of tabs exceeds this limit.</small></span>
+            <input type="number" id="confirmThreshold" min="1" step="1" required />
+          </label>
+          <label>
+            <span>One-shot packs<small>Remove a pack after all its tabs open successfully.</small></span>
+            <input type="checkbox" id="oneShot" />
+          </label>
+        </section>
+        <section>
+          <h2>Shortcuts</h2>
+          <label>
+            <span>Toolbar badge<small>Show the tab count or an error after Alt+S or Alt+R.</small></span>
+            <input type="checkbox" id="shortcutBadge" />
+          </label>
+          <label>
+            <span>Alt+S includes pinned tabs<small>Save and close pinned tabs when you press Alt+S.</small></span>
+            <input type="checkbox" id="shortcutIncludePinned" />
+          </label>
+          <label>
+            <span>Restore in a new window<small>Use Alt+R to restore the last pack with its pins and tab groups.</small></span>
+            <input type="checkbox" id="restoreNewWindow" />
+          </label>
+          <div class="shortcut-row">
+            <span>Keyboard shortcuts<small>Change the save and restore keys in Chrome.</small></span>
+            <button class="btn" type="button" id="shortcuts">Edit shortcuts</button>
+          </div>
+        </section>
+        <section>
+          <h2>Copy links</h2>
+          <label>
+            <span>Copy links from the tab menu<small id="copyMenuHint">Right-click a tab to copy its link or the links of highlighted tabs.</small></span>
+            <input type="checkbox" id="copyTabMenu" />
+          </label>
+          <small id="copyMenuError" role="status"></small>
+          <label>
+            <span>Copy as<small>The popup and right-click menu remember the same format.</small></span>
+            <select id="copyFormat">
+              <option value="url">Plain URLs</option>
+              <option value="markdown">Markdown links</option>
+              <option value="title-url">Title - URL</option>
+            </select>
+          </label>
+        </section>
+        <section>
+          <h2>Pinned tabs</h2>
+          <label>
+            <span>Same pinned tabs in every window<small>The first time, start with this window’s pins. Pin, unpin or close them across regular windows.</small></span>
+            <input type="checkbox" id="mirrorPinnedTabs" />
+          </label>
+          <div id="pinActions" hidden>
+            <div class="shortcut-row">
+              <button class="btn" type="button" id="importCurrent">Use this window’s pins</button>
+              <button class="btn" type="button" id="importAll">Use pins from all windows</button>
+              <span id="pinCount" class="muted" role="status"></span>
+            </div>
+            <small id="pinError" role="status"></small>
+          </div>
+        </section>
+        <section>
+          <h2>Porter</h2>
+          <label>
+            <span>Full backup in Porter<small>Export or import all packs in one JSON file.</small></span>
+            <input type="checkbox" id="fullBackup" />
+          </label>
+        </section>
+      </fieldset>
+    </main>
+    <footer>
+      <div id="status" role="status" class="muted">Loading settings…</div>
+      <button type="button" class="btn" id="reset" disabled>Reset to defaults</button>
+    </footer>
+    <script src="settings.js"></script>
+    <script src="client.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>

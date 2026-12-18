@@ -1,0 +1,27 @@
+# Local settings and tools
+.DS_Store
+.claude/
+.codex/
+.codebase-memory/
+.impeccable.md
+.env
+.env.*
+
+# Tests and packed extensions
+node_modules/
+coverage/
+playwright-report/
+test-results/
+*.log
+*.pem
+*.key
+*.crx
+*.zip
+
+# Local tab exports and bookmarks
+downloads/
+backups/
+exports/
+tabs-*.json
+tab-packs-*.json
+bookmarks*.html

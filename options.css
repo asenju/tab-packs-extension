@@ -1,0 +1,59 @@
+body {
+  width: auto;
+  max-width: 760px;
+  padding: 0 clamp(20px, 5vw, 40px);
+  font-size: 15px;
+  line-height: 1.5;
+}
+.masthead, footer, label, .shortcut-row { display: flex; align-items: center; gap: 16px; }
+.masthead { padding-top: 28px; gap: 12px; }
+.masthead .name { font: 600 18px/1.1 var(--serif); color: var(--accent); }
+.masthead .rule { flex: 1; border-top: 1px solid var(--rule); }
+h1 { margin: 36px 0 0; font: 400 40px/1.1 var(--serif); letter-spacing: -0.015em; }
+fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+section { margin-top: 36px; }
+h2 { padding-bottom: 12px; font-size: 18px; letter-spacing: -0.01em; }
+label, .shortcut-row {
+  justify-content: space-between;
+  padding: 14px 0;
+  border-top: 1px solid var(--rule);
+  font-weight: 500;
+  color: var(--ink);
+}
+label { cursor: pointer; }
+small { display: block; margin-top: 2px; color: var(--muted); font-size: 14px; font-weight: 400; }
+input[type="checkbox"] { flex: none; width: 17px; height: 17px; }
+input[type="number"], select, textarea {
+  font: 400 14px/1.4 var(--sans);
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background-color: var(--paper);
+  color: var(--ink);
+}
+input[type="number"] { width: 88px; height: 34px; padding: 0 8px; font-variant-numeric: tabular-nums; }
+select { flex: none; }
+.sites { align-items: flex-start; flex-direction: column; gap: 8px; }
+textarea { width: 100%; padding: 8px 10px; font-feature-settings: "calt" 0; resize: vertical; }
+label:has(:disabled) { cursor: default; color: var(--muted); }
+input:disabled, textarea:disabled { cursor: default; background-color: var(--wash); }
+.btn { font-size: 14px; height: 36px; }
+footer {
+  position: sticky;
+  bottom: 0;
+  justify-content: space-between;
+  margin-top: 20px;
+  padding: 16px 0 20px;
+  border-top: 1px solid var(--rule-strong);
+  background: var(--paper);
+  font-size: 14px;
+}
+#status[data-error="true"] { color: var(--danger); }
+html { scroll-padding-bottom: 88px; }
+@media (max-width: 520px) {
+  label:has(select), .shortcut-row { align-items: flex-start; flex-direction: column; gap: 8px; }
+  footer { flex-wrap: wrap; gap: 8px; }
+}
+#pinActions .shortcut-row { flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
+#pinCount { font-size: 14px; font-weight: 400; font-variant-numeric: tabular-nums; }
+#pinError, #copyMenuError { margin: 0 0 12px; color: var(--danger); }
+#pinError:empty, #copyMenuError:empty { display: none; }

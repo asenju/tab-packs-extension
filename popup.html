@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Tab Packs</title>
+    <link rel="icon" href="icons/icon32.png" />
+    <style>
+      /* Chrome sizes the popup from the earliest layout and caches it, so the
+         first frame must already measure the final 420px — before styles.css
+         arrives. Auto inline margins keep the panel centered if the browser
+         ever opens the popup shell wider than the content. */
+      html { background: #fff; }
+      @media (prefers-color-scheme: dark) { html { background: #171311; } }
+      body { width: 420px; margin: 0 auto; }
+    </style>
+    <link rel="preload" href="fonts/inter-var-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="fonts/playfair-var-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="family.css" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 16 16" width="20" height="20"><rect class="mk-ink" x="6" y="2" width="8" height="8" rx="1"/><rect class="mk-ink mk-gap" x="2" y="6" width="9" height="8" rx="1"/><path class="mk-paper" d="M3 10h1v-.5q0-.5.5-.5h2q.5 0 .5.5v.5h3v3H3z"/><path class="mk-copper" d="M4 11h4v1H4z"/></svg></span>
+        <h1>Tab Packs</h1>
+      </div>
+      <nav class="tabs" aria-label="Tab Packs sections">
+        <button data-tab="packs" class="tab active" aria-selected="true">Packs</button>
+        <button data-tab="copy" class="tab" aria-selected="false">Copy</button>
+        <button data-tab="porter" class="tab" aria-selected="false">Porter</button>
+        <button id="settingsBtn">Settings</button>
+      </nav>
+    </header>
+
+    <div id="notice" class="popup-message" role="status"></div>
+    <div id="pendingRestore" class="popup-message" hidden>
+      <span id="restorePrompt"></span>
+      <button id="confirmRestore" class="btn small">Open</button>
+      <button id="cancelRestore" class="btn small quiet">Cancel</button>
+    </div>
+    <div id="undoList" role="status"></div>
+    <main id="tab-packs" class="tabpanel active" role="tabpanel" aria-label="Packs">
+      <section class="save composer">
+        <label for="labelInput" class="visually-hidden">Pack name</label>
+        <div class="composer-row">
+          <input id="labelInput" type="text" placeholder="Name this window, e.g. AI research" />
+          <button id="saveBtn" class="btn primary">Save window</button>
+        </div>
+        <div class="save-options">
+          <label class="inline">
+            <input id="includePinned" type="checkbox" checked />
+            Include pinned tabs
+          </label>
+          <span class="key-hint" aria-label="Keyboard shortcut Option S"><kbd>⌥S</kbd></span>
+        </div>
+        <div id="saveResult" role="status">
+          <div id="saveStatus" class="muted status-line"></div>
+          <div id="saveUndos"></div>
+        </div>
+      </section>
+
+      <section class="list">
+        <div class="list-heading">
+          <h2>Saved packs</h2>
+          <input id="filterPacks" type="text" placeholder="Filter packs  /" aria-label="Filter packs by name, page title or URL" hidden />
+          <span class="reorder-hint" aria-live="polite">Drag to reorder</span>
+        </div>
+        <div id="loadFailure" class="popup-message" hidden>
+          <span id="loadError" role="alert"></span>
+          <button id="retryPacks" class="btn small">Retry</button>
+        </div>
+        <div id="noMatches" class="popup-message" hidden>No matching packs.</div>
+        <ul id="packsList"></ul>
+        <div id="emptyState" class="empty-state" style="display:none;">
+          <strong>No packs yet</strong>
+          <span>Name this window above and save it. Its tabs close and wait here.</span>
+        </div>
+      </section>
+
+      <details class="add-to-pack" id="addToPackSection">
+        <summary>
+          <span>Add tabs to a saved pack</span>
+        </summary>
+        <div class="add-to-pack-body">
+          <div class="add-to-pack-row">
+            <select id="targetPackSelect" aria-label="Pack">
+              <option value="">Choose a pack</option>
+            </select>
+            <button id="addToPackBtn" class="btn" disabled>Add window</button>
+          </div>
+          <div class="add-to-pack-options">
+            <label class="inline small">
+              <input id="addIncludePinned" type="checkbox" checked />
+              Include pinned tabs
+            </label>
+            <button id="selectTabsBtn" class="btn quiet small">Pick specific tabs…</button>
+          </div>
+          <div id="addToPackResult" class="muted status-line" role="status"></div>
+        </div>
+      </details>
+
+      <div id="tabSelectModal" class="modal" hidden>
+        <div class="modal-content">
+          <div class="modal-header">
+            <h3>Pick tabs to add</h3>
+            <button id="closeTabSelectModal" class="btn quiet small">Cancel</button>
+          </div>
+          <div class="modal-body">
+            <div class="select-all-row">
+              <label class="inline">
+                <input id="selectAllTabs" type="checkbox" checked />
+                Select all
+              </label>
+            </div>
+            <ul id="tabSelectList"></ul>
+          </div>
+          <div class="modal-footer">
+            <button id="confirmAddTabs" class="btn primary">Add selected tabs</button>
+          </div>
+        </div>
+      </div>
+
+      <footer class="shortcut-footer">
+        <span><kbd>⌥S</kbd> Save window</span>
+        <span><kbd>⌥R</kbd> Restore last</span>
+      </footer>
+    </main>
+
+    <main id="tab-copy" class="tabpanel" role="tabpanel" aria-label="Copy tab links">
+      <div class="list-heading">
+        <h2>Copy links</h2>
+        <input id="tab-search" type="text" placeholder="Search tabs" aria-label="Search tabs by title or URL" autocomplete="off" />
+        <span id="tab-count" class="muted small"></span>
+      </div>
+      <div class="select-all-row">
+        <label class="inline">
+          <input id="select-all" type="checkbox" disabled />
+          Select all
+        </label>
+        <span id="selection-count" class="muted small" aria-live="polite">0 selected</span>
+      </div>
+      <div id="tab-list" aria-label="Tabs in this window" role="group"></div>
+      <footer class="composer">
+        <div class="add-to-pack-row">
+          <label for="copy-format" class="muted">Copy as</label>
+          <select id="copy-format" disabled>
+            <option value="url">Plain URLs</option>
+            <option value="markdown">Markdown links</option>
+            <option value="title-url">Title - URL</option>
+          </select>
+          <button id="copy-button" class="btn primary" disabled>Copy URLs</button>
+        </div>
+        <div id="copy-status" class="status-line" role="status"></div>
+      </footer>
+    </main>
+
+    <main id="tab-porter" class="tabpanel" role="tabpanel" aria-label="Porter">
+      <section class="porter-section">
+        <h2>Move tabs between browsers</h2>
+        <p class="muted">Export this window’s tabs to a small file, or open a file from another browser.</p>
+        <button id="porterOpenBtn" class="btn primary">Open Tab Porter</button>
+      </section>
+    </main>
+
+    <script src="settings.js"></script>
+    <script src="client.js"></script>
+    <script src="selection.js"></script>
+    <script src="copy-format.js"></script>
+    <script src="copy-popup.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "Tab Packs",
+  "description": "Save and restore windows as tab packs, copy tab links and keep pinned tabs in sync across windows.",
+  "version": "1.7.0",
+  "permissions": [
+    "tabs",
+    "bookmarks",
+    "storage",
+    "tabGroups",
+    "scripting",
+    "favicon",
+    "contextMenus",
+    "clipboardWrite",
+    "offscreen"
+  ],
+  "optional_host_permissions": [
+    "<all_urls>"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Tab Packs",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "commands": {
+    "save_tabs": {
+      "suggested_key": {
+        "default": "Alt+S"
+      },
+      "description": "Save all tabs in the current window to a labeled folder and close them"
+    },
+    "restore_last": {
+      "suggested_key": {
+        "default": "Alt+R"
+      },
+      "description": "Restore the most recently saved Tab Pack"
+    }
+  }
+}
