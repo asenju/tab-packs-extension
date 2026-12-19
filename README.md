@@ -1,12 +1,14 @@
 # Tab Packs
 
+[![Tests](https://github.com/asenju/tab-packs-extension/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/asenju/tab-packs-extension/actions/workflows/tests.yml)
+
 Save a Chrome window as a named bookmark folder, then reopen its tabs when you want to pick up where you left off. You can also copy links from several tabs at once or move a collection of packs to another Chrome profile.
 
 ![Tab Packs showing four saved windows and four selected links ready to copy as Markdown](docs/preview.png)
 
 ## Install in Chrome
 
-1. Clone this repository or download the ZIP and extract it. There’s no build step.
+1. [Download Tab Packs for Chrome](https://github.com/asenju/tab-packs-extension/releases/latest/download/tab-packs.zip) and extract the ZIP, or clone this repository. There’s no build step.
 2. Open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`.
 4. Pin **Tab Packs** from Chrome’s Extensions menu.
