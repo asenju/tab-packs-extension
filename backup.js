@@ -43,14 +43,15 @@ globalThis.PackBackup = (() => {
     return data;
   }
 
-  function copyNode(node, excludedId) {
+  function copyNode(node, excludedIds) {
     const { id, title } = node;
     if (node.url && !isSavableUrl(node.url)) {
       throw new Error("Backup stopped. A bookmark uses a URL other than http, https or file.");
     }
     if (node.url) return { id, title, url: node.url };
-    // A bookmark manager move can put the original shelf inside a pack.
-    const children = node.children.filter(child => child.id !== excludedId).map(child => copyNode(child, excludedId));
+    // A bookmark manager move can put the original shelf, or a folder of other
+    // packs, inside a pack. Those packs already have their own entries.
+    const children = node.children.filter(child => !excludedIds.includes(child.id)).map(child => copyNode(child, excludedIds));
     return { id, title, children };
   }
 
@@ -62,13 +63,11 @@ globalThis.PackBackup = (() => {
 
   const stateKeys = ["packOrder", "packLastOpened", "lastSavedFolderId"];
   async function exportAll() {
-    const [root] = await chrome.bookmarks.getSubTree(await getOrCreateRootFolderId());
-    const shelfId = await findBookshelfFolderId(root);
-    const folders = root.children.filter(n => !n.url && n.id !== shelfId);
+    const [folders, roots] = await Promise.all([packFolders(), findRootFolders()]);
     const state = await chrome.storage.local.get([...stateKeys, "bookshelfFolderId", ...folders.map(p => packMetaKey(p.id))]);
     // Store manual order in the array so it survives a change of Chrome profile.
     const packs = manualOrder(folders, state.packOrder).map(folder => {
-      const pack = copyNode(folder, state.bookshelfFolderId);
+      const pack = copyNode(folder, [state.bookshelfFolderId, ...roots.map(r => r.id)]);
       pack.lastOpened = state.packLastOpened?.[folder.id] || 0;
       const meta = state[packMetaKey(folder.id)];
       if (meta) {
@@ -96,11 +95,9 @@ globalThis.PackBackup = (() => {
     const result = { packs: data.packs.length, skippedBookshelf: countPages(data.bookshelf || []) };
     if (!data.packs.length) return result;
     const rootId = await getOrCreateRootFolderId();
-    const [children, state] = await Promise.all([
-      chrome.bookmarks.getChildren(rootId), chrome.storage.local.get(stateKeys)
+    const [existing, state, shelfId] = await Promise.all([
+      packFolders(), chrome.storage.local.get(stateKeys), findBookshelfFolderId({ id: rootId })
     ]);
-    const shelfId = await findBookshelfFolderId({ id: rootId, children });
-    const existing = children.filter(n => !n.url && n.id !== shelfId);
     const remap = new Map();
     const created = [];
     async function add(parentId, nodes, depth = 0) {

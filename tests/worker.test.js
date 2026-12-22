@@ -25,7 +25,7 @@ function fixture(settings = {}) {
   const children = id => nodes.filter(n => n.parentId === id);
   const get = id => {
     const node = nodes.find(n => n.id === id);
-    if (!node) throw Error("Missing bookmark " + id);
+    if (!node) throw Error("Can't find bookmark for id.");
     return node;
   };
   const tree = n => n.url ? n : { ...n, children: children(n.id).map(tree) };
@@ -46,10 +46,12 @@ function fixture(settings = {}) {
     action: { async setBadgeText({text}) { badges.push(text); }, async openPopup() { calls.push("openPopup"); } },
     commands: { onCommand: { addListener(fn) { command = fn; } } },
     bookmarks: {
-      get: async id => [get(id)], getChildren: async id => { get(id); return children(id); },
+      get: async ids => [].concat(ids).map(get), getChildren: async id => { get(id); return children(id); },
       getSubTree: async id => { calls.push("tree"); return [tree(get(id))]; },
       create: async ({parentId, title, url}) => add(parentId, title, url),
       update: async (id, obj) => Object.assign(get(id), obj),
+      move: async (id, {parentId}) => Object.assign(get(id), {parentId}),
+      remove: async id => { nodes.splice(nodes.indexOf(get(id)), 1); },
       removeTree: async id => { const ids = new Set([id]); for (const n of nodes) if (ids.has(n.parentId)) ids.add(n.id); nodes.splice(0,nodes.length,...nodes.filter(n=>!ids.has(n.id))); },
       search: async ({query}) => nodes.filter(n => n.title === query)
     },
@@ -91,10 +93,12 @@ function fixture(settings = {}) {
     command: name => command(name, tabs[0]), install: () => installed({reason:"update"}) };
 }
 
-test("R10: simultaneous first reads share one root and never create a shelf", async () => {
+test("R10: simultaneous first saves share one root and never create a shelf", async () => {
   const f = fixture();
-  await Promise.all([f.send("listSessions"), f.send("getPopupState"), f.send("exportBackup")]);
-  assert.deepEqual(f.nodes.map(n => n.title), ["Tab Packs"]);
+  f.tab("https://a.test/", {windowId: 4}); f.tab("https://b.test/", {windowId: 5});
+  await Promise.all([f.send("saveCurrentWindow", {label: "A", windowId: 4}), f.send("getPopupState"),
+    f.send("saveCurrentWindow", {label: "B", windowId: 5})]);
+  assert.deepEqual(f.nodes.filter(n => !n.url).map(n => n.title), ["Tab Packs", "A", "B"]);
   assert.equal(f.settings.bookshelfFolderId, undefined);
 });
 
@@ -610,4 +614,245 @@ test("Worker responds once even if the delayed restore fails after acceptance",a
   assert.equal(replies.length,1);
   assert.equal(replies[0].accepted,true);
   assert.match((await f.send("getPopupState")).notice,/Cannot create window/);
+});
+
+// The folder's name and location belong to the user. Each of these runs against
+// a renamed or moved folder, then checks that no other folder has appeared.
+const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+const titlesOf = list => Array.from(list, p => p.title);
+const folders = f => f.nodes.filter(n => !n.url).map(n => n.title);
+
+for (const [change, apply] of Object.entries({
+  "rename": (f, id) => f.chrome.bookmarks.update(id, {title: "Reading trips"}),
+  "move": (f, id) => f.chrome.bookmarks.move(id, {parentId: f.add(undefined, "Projects").id}),
+  "move and rename": async (f, id) => {
+    await f.chrome.bookmarks.move(id, {parentId: f.add(undefined, "Projects").id});
+    await f.chrome.bookmarks.update(id, {title: "Reading trips"});
+  },
+  "rename and restart": async (f, id) => {
+    await f.chrome.bookmarks.update(id, {title: "Reading trips"});
+    f.restart();
+  }
+})) {
+  test(`After a folder ${change}, every action still uses that folder`, async () => {
+    const f = fixture();
+    const work = await f.pack("Work", 2), home = await f.pack("Home");
+    const root = f.settings.rootFolderId;
+    await apply(f, root);
+    const kept = structuredClone(f.nodes.find(n => n.id === root));
+    const before = folders(f);
+
+    assert.deepEqual(titlesOf(await f.send("listSessions")), ["Home", "Work"]);
+    assert.deepEqual(titlesOf((await f.send("getPopupState")).packs), ["Home", "Work"]);
+    assert.deepEqual(Array.from(await f.send("filterPacks", {query: "work"})), [work]);
+    await f.send("reorderSessions", {orderedIds: [work, home]});
+    assert.deepEqual(titlesOf(await f.send("listSessions")), ["Work", "Home"]);
+    assert.equal((await f.send("renameSession", {folderId: home, title: "House"})).title, "House");
+
+    const data = (await f.send("exportBackup")).data;
+    assert.deepEqual(titlesOf(data.packs), ["Work", "House"]);
+
+    const removed = await f.send("deleteSession", {folderId: work});
+    assert.equal(removed.deleted, true);
+    assert.equal((await f.send("undoDelete", {id: removed.undo.id})).restored, 1);
+    const again = (await f.send("listSessions")).find(p => p.title === "Work");
+    assert.equal(again.count, 2);
+    const page = (await f.send("getSessionItems", {folderId: again.id}))[0];
+    const link = await f.send("deletePackItems", {folderId: again.id, ids: [page.id]});
+    assert.equal((await f.send("undoDelete", {id: link.undo.id})).restored, 1);
+
+    f.tab("https://new.test/");
+    assert.equal((await f.send("addCurrentWindowToExistingPack", {folderId: home})).added, 1);
+    const saved = await f.send("saveCurrentWindow", {label: "Saved"});
+    assert.equal(f.nodes.find(n => n.id === saved.folderId).parentId, root);
+    assert.equal((await f.send("undoLastSave", {folderId: saved.folderId})).reopened, 1);
+    await f.command("restore_last");
+    assert.equal(f.tabs.filter(t => t.url === "https://new.test/").length, 2);
+
+    assert.equal((await f.send("importBackup", {data})).packs, 2);
+    assert.deepEqual(f.nodes.find(n => n.id === root), kept);
+    assert.deepEqual(folders(f).filter(t => t === "Tab Packs"), before.filter(t => t === "Tab Packs"));
+    assert.equal(f.nodes.filter(n => !n.url && n.parentId === root).length, 5);
+  });
+}
+
+test("Reading packs never creates a folder, and the first save creates one", async () => {
+  const f = fixture();
+  const state = await f.send("getPopupState");
+  assert.equal(state.packs.length, 0);
+  assert.equal((await f.send("listSessions")).length, 0);
+  assert.equal((await f.send("filterPacks", {query: "a"})).length, 0);
+  assert.equal((await f.send("exportBackup")).data.packs.length, 0);
+  await f.command("restore_last");
+  assert.match((await f.send("getPopupState")).notice, /no saved tabs/);
+  assert.equal(f.nodes.length, 0);
+
+  f.tab("https://first.test/");
+  const saved = await f.send("saveCurrentWindow", {label: "First"});
+  assert.deepEqual(folders(f), ["Tab Packs", "First"]);
+  // The new folder is remembered at once, so an immediate rename is safe.
+  await f.chrome.bookmarks.update(f.settings.rootFolderId, {title: "Mine"});
+  assert.equal((await f.send("listSessions"))[0].id, saved.folderId);
+});
+
+test("A deleted folder falls back to one named Tab Packs, then to a new one on save", async () => {
+  const f = fixture({rootFolderId: "gone"});
+  const other = f.add(undefined, "Tab Packs");
+  f.add(f.add(other.id, "Synced").id, "Page", "https://synced.test/");
+  assert.deepEqual(titlesOf(await f.send("listSessions")), ["Synced"]);
+  assert.equal(f.settings.rootFolderId, other.id);
+
+  await f.chrome.bookmarks.removeTree(other.id);
+  assert.equal((await f.send("getPopupState")).packs.length, 0);
+  assert.equal(f.nodes.length, 0);
+  f.tab("https://later.test/");
+  await f.send("saveCurrentWindow", {label: "Later"});
+  assert.deepEqual(folders(f), ["Tab Packs", "Later"]);
+});
+
+test("A remembered ID that now belongs to a bookmark is ignored", async () => {
+  const f = fixture();
+  const link = f.add(undefined, "Tab Packs", "https://link.test/");
+  f.settings.rootFolderId = link.id;
+  assert.equal((await f.send("listSessions")).length, 0);
+  assert.equal(f.nodes.length, 1);
+  const root = f.add(undefined, "Tab Packs");
+  f.add(root.id, "Work");
+  f.tab("https://site.test/");
+  const saved = await f.send("saveCurrentWindow", {label: "New"});
+  assert.equal(f.nodes.find(n => n.id === saved.folderId).parentId, root.id);
+  assert.deepEqual(folders(f), ["Tab Packs", "Work", "New"]);
+});
+
+test("A remembered ID that Chrome gave to another folder is ignored", async () => {
+  const f = fixture();
+  const recipes = f.add(undefined, "Recipes"), root = f.add(undefined, "Tab Packs");
+  Object.assign(recipes, {dateAdded: 1000}); Object.assign(root, {dateAdded: 2000});
+  f.add(recipes.id, "Dinner"); f.add(root.id, "Work");
+  Object.assign(f.settings, {rootFolderId: recipes.id, rootDates: {[recipes.id]: 2000}});
+  assert.deepEqual(titlesOf(await f.send("listSessions")), ["Work"]);
+  assert.equal(f.settings.rootFolderId, root.id);
+  // The right folder is recognized by its date after a rename.
+  await f.chrome.bookmarks.update(root.id, {title: "Mine"});
+  assert.deepEqual(titlesOf(await f.send("listSessions")), ["Work"]);
+});
+
+test("A failed or slow folder lookup never creates or picks another folder", async () => {
+  const f = fixture();
+  await f.pack("Work");
+  const root = f.settings.rootFolderId;
+  await f.chrome.bookmarks.update(root, {title: "Mine"});
+  const decoy = f.add(undefined, "Tab Packs");
+  f.tab("https://site.test/");
+  const before = structuredClone(f.nodes), hint = structuredClone(f.settings);
+  const get = f.chrome.bookmarks.get;
+  f.chrome.bookmarks.get = async () => { throw Error("Bookmarks are busy."); };
+  assert.match((await f.send("getPopupState")).error, /busy/);
+  assert.match((await f.send("saveCurrentWindow", {label: "Lost?"})).error, /busy/);
+  assert.deepEqual(f.nodes, before);
+  assert.deepEqual(f.settings, hint);
+  assert.equal(f.tabs.length, 1);
+
+  f.chrome.bookmarks.get = async id => { await new Promise(resolve => setTimeout(resolve, 30)); return get(id); };
+  const [state, saved] = await Promise.all([f.send("getPopupState"), f.send("saveCurrentWindow", {label: "Next"})]);
+  assert.ok(titlesOf(state.packs).includes("Work"));
+  assert.equal(f.nodes.find(n => n.id === saved.folderId).parentId, root);
+  assert.equal(f.nodes.filter(n => n.parentId === decoy.id).length, 0);
+  assert.deepEqual(folders(f), ["Mine", "Work", "Tab Packs", "Next"]);
+});
+
+function twoFolders() {
+  const f = fixture();
+  const a = f.add(undefined, "Tab Packs"), b = f.add(f.add(undefined, "Synced").id, "Tab Packs");
+  const near = f.add(a.id, "Near"), far = f.add(b.id, "Far");
+  f.add(near.id, "One", "https://near.test/");
+  f.add(far.id, "Two", "https://far.test/2");
+  f.add(far.id, "Three", "https://far.test/3");
+  f.settings.rootFolderId = a.id;
+  return {f, a, b, near, far};
+}
+
+test("Packs in a second Tab Packs folder are listed, and each action stays in its own folder", async () => {
+  const {f, a, b, near, far} = twoFolders();
+  assert.deepEqual(titlesOf(await f.send("listSessions")).sort(), ["Far", "Near"]);
+  await f.send("reorderSessions", {orderedIds: [far.id, near.id]});
+  assert.deepEqual(titlesOf((await f.send("exportBackup")).data.packs), ["Far", "Near"]);
+  assert.equal((await f.send("renameSession", {folderId: far.id, title: "Farther"})).title, "Farther");
+
+  assert.equal((await f.send("openSession", {folderId: far.id, windowId: 3})).accepted, true);
+  await settle();
+  assert.deepEqual(f.created.map(t => t.url), ["https://far.test/2", "https://far.test/3"]);
+
+  const removed = await f.send("deleteSession", {folderId: far.id});
+  assert.equal(removed.deleted, true);
+  assert.deepEqual(titlesOf(await f.send("listSessions")), ["Near"]);
+  await f.send("undoDelete", {id: removed.undo.id});
+  const back = f.nodes.find(n => n.title === "Farther");
+  assert.equal(back.parentId, b.id);
+  assert.equal(f.nodes.filter(n => n.parentId === back.id).length, 2);
+
+  f.tabs.length = 0;
+  f.tab("https://site.test/");
+  const saved = await f.send("saveCurrentWindow", {label: "New"});
+  assert.equal(f.nodes.find(n => n.id === saved.folderId).parentId, a.id);
+  await f.send("importBackup", {data: (await f.send("exportBackup")).data});
+  assert.deepEqual(f.settings.packOrder.slice(0, 3).sort(), [near.id, back.id, saved.folderId].sort());
+  assert.deepEqual([a, b].map(n => [n.title, f.nodes.includes(n)]), [["Tab Packs", true], ["Tab Packs", true]]);
+  assert.equal(f.nodes.filter(n => n.parentId === b.id).length, 1);
+});
+
+test("Renaming or moving either of two Tab Packs folders keeps both in the list", async () => {
+  const {f, a, b} = twoFolders();
+  await f.send("getPopupState");
+  await f.chrome.bookmarks.update(b.id, {title: "Laptop packs"});
+  f.restart();
+  assert.deepEqual(titlesOf(await f.send("listSessions")).sort(), ["Far", "Near"]);
+  await f.chrome.bookmarks.update(a.id, {title: "Desktop packs"});
+  await f.chrome.bookmarks.move(b.id, {parentId: a.id});
+  assert.deepEqual(titlesOf(await f.send("listSessions")).sort(), ["Far", "Near"]);
+  assert.ok((await f.send("deleteSession", {folderId: b.id})).error);
+  await f.chrome.bookmarks.removeTree(a.id);
+  assert.equal((await f.send("listSessions")).length, 0);
+});
+
+test("A pack that holds another packs folder is listed and backed up, but not deleted", async () => {
+  const {f, a, far} = twoFolders();
+  await f.send("getPopupState");
+  await f.chrome.bookmarks.move(a.id, {parentId: far.id});
+  assert.deepEqual(titlesOf(await f.send("listSessions")).sort(), ["Far", "Near"]);
+  const data = (await f.send("exportBackup")).data;
+  assert.deepEqual(titlesOf(data.packs).sort(), ["Far", "Near"]);
+  assert.equal(data.packs.find(p => p.title === "Far").children.length, 2);
+  const before = structuredClone(f.nodes);
+  assert.match((await f.send("deleteSession", {folderId: far.id})).error, /bookmarks changed/);
+  assert.deepEqual(f.nodes, before);
+});
+
+test("A pack named Tab Packs stays a pack", async () => {
+  const f = fixture();
+  const id = await f.pack("Tab Packs", 2);
+  const root = f.settings.rootFolderId;
+  delete f.settings.rootFolderId;
+  f.chrome.bookmarks.search = async () => f.nodes.filter(n => n.title === "Tab Packs").reverse();
+  const packs = await f.send("listSessions");
+  assert.deepEqual(Array.from(packs, p => [p.id, p.count]), [[id, 2]]);
+  assert.equal(f.settings.rootFolderId, root);
+  assert.equal((await f.send("deleteSession", {folderId: id})).deleted, true);
+});
+
+test("Packs hidden by an earlier rename come back when the folder gets its old name", async () => {
+  const f = fixture();
+  await f.pack("Work");
+  const old = f.settings.rootFolderId;
+  // Earlier versions made an empty replacement and remembered that one.
+  f.nodes.find(n => n.id === old).title = "Mine";
+  const empty = f.add(undefined, "Tab Packs");
+  f.settings.rootFolderId = empty.id;
+  assert.equal((await f.send("listSessions")).length, 0);
+  await f.chrome.bookmarks.update(old, {title: "Tab Packs"});
+  assert.deepEqual(titlesOf(await f.send("listSessions")), ["Work"]);
+  await f.chrome.bookmarks.removeTree(empty.id);
+  await f.chrome.bookmarks.update(old, {title: "Mine"});
+  assert.deepEqual(titlesOf(await f.send("listSessions")), ["Work"]);
+  assert.deepEqual(folders(f), ["Mine", "Work"]);
 });

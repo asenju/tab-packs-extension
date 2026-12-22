@@ -60,6 +60,8 @@ function library() {
   const context = vm.createContext({
     URL, chrome, setTimeout, clearTimeout, console,
     getOrCreateRootFolderId: async () => root.id,
+    findRootFolders: async () => [{ id: root.id }],
+    packFolders: async () => structuredClone(root.children.filter(n => !n.url && n.id !== shelf.id)),
     findBookshelfFolderId: async () => root.children.find(n => n.id === shelf.id)?.id ?? null,
     packTitleForWrite: (title, shelfId) => !shelfId && title === "Bookshelf" ? "Bookshelf (pack)" : title,
     packMetaKey: id => "packMeta:" + id, isSavableUrl: url => /^(https?|file):\/\//i.test(url)

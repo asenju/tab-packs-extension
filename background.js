@@ -56,29 +56,62 @@ async function migrateFaviconCache() {
   await local.set({ faviconCacheCleared: true });
 }
 
+// Packs can live in more than one folder, for example after Sync adds a second
+// "Tab Packs". New packs go in the first. Reading never creates a folder.
 let rootLookup;
-function getOrCreateRootFolderId() {
-  return rootLookup ??= resolveRoot().finally(() => { rootLookup = null; });
+function findRootFolders() {
+  return rootLookup ??= readRootFolders().finally(() => { rootLookup = null; });
 }
 
-async function resolveRoot() {
-  const { rootFolderId } = await chrome.storage.local.get("rootFolderId");
-  if (rootFolderId) {
-    const [cached] = await chrome.bookmarks.get(rootFolderId).catch(() => []);
-    if (cached && !cached.url && cached.title === ROOT_FOLDER_NAME) return cached.id;
-  }
-  const matches = await chrome.bookmarks.search({ query: ROOT_FOLDER_NAME });
-  const folder = matches.find(n => !n.url && n.title === ROOT_FOLDER_NAME)
-    || await chrome.bookmarks.create({ title: ROOT_FOLDER_NAME });
-  // A failed hint write cannot invalidate an existing bookmark folder.
-  await chrome.storage.local.set({ rootFolderId: folder.id }).catch(e => console.warn(messageFor(e)));
-  return folder.id;
+async function readRootFolders() {
+  const { rootFolderId, otherRootIds = [], rootDates = {} } =
+    await chrome.storage.local.get(["rootFolderId", "otherRootIds", "rootDates"]);
+  const known = [rootFolderId, ...otherRootIds].filter(Boolean);
+  const [found, ...remembered] = await Promise.all([
+    chrome.bookmarks.search({ query: ROOT_FOLDER_NAME }), ...known.map(readFolder)
+  ]);
+  // A remembered folder keeps its role wherever the user moves or renames it.
+  // Chrome can renumber bookmarks, so a renamed one must also keep its date.
+  const roots = remembered.filter(n => n &&
+    (n.title === ROOT_FOLDER_NAME || (rootDates[n.id] ?? n.dateAdded) === n.dateAdded));
+  const named = found.filter(n => !n.url && n.title === ROOT_FOLDER_NAME && !roots.some(r => r.id === n.id));
+  // Inside another root, a folder with this name is a pack.
+  const parents = new Set([...roots, ...named].map(n => n.id));
+  roots.push(...named.filter(n => !parents.has(n.parentId)));
+  const ids = roots.map(n => n.id);
+  if (ids.length && (ids.join() !== known.join() || roots.some(n => rootDates[n.id] !== n.dateAdded))) await rememberRoots(roots);
+  return roots;
+}
+
+async function readFolder(id) {
+  const [node] = await chrome.bookmarks.get(id).catch(error => {
+    // Only a missing folder allows a fallback. Any other failure must stop here.
+    if (/can't find bookmark/i.test(error.message)) return [];
+    throw error;
+  });
+  return node && !node.url ? node : null;
+}
+
+// A failed hint write cannot invalidate an existing bookmark folder.
+function rememberRoots(roots) {
+  const [rootFolderId, ...otherRootIds] = roots.map(n => n.id);
+  const rootDates = Object.fromEntries(roots.map(n => [n.id, n.dateAdded]));
+  return chrome.storage.local.set({ rootFolderId, otherRootIds, rootDates }).catch(e => console.warn(messageFor(e)));
+}
+
+// Only saves and imports call this. The mutation queue keeps them from creating two.
+async function getOrCreateRootFolderId() {
+  const [root] = await findRootFolders();
+  if (root) return root.id;
+  const created = await chrome.bookmarks.create({ title: ROOT_FOLDER_NAME });
+  await rememberRoots([created]);
+  return created.id;
 }
 
 // History Timeline owns the legacy folder. Never create it or update the hint.
 async function findBookshelfFolderId(root) {
   const [children, { bookshelfFolderId, lastSavedFolderId }] = await Promise.all([
-    root?.children || chrome.bookmarks.getChildren(await getOrCreateRootFolderId()),
+    root.children || chrome.bookmarks.getChildren(root.id),
     chrome.storage.local.get(["bookshelfFolderId", "lastSavedFolderId"])
   ]);
   if (bookshelfFolderId && children.some(n => n.id === bookshelfFolderId && !n.url)) return bookshelfFolderId;
@@ -91,18 +124,21 @@ function packTitleForWrite(title, shelfId) {
   return !shelfId && title === BOOKSHELF_FOLDER_NAME ? "Bookshelf (pack)" : title;
 }
 
-async function checkPackTitle(title) {
-  if (title === BOOKSHELF_FOLDER_NAME && !await findBookshelfFolderId()) {
+async function checkPackTitle(title, rootId) {
+  if (title === BOOKSHELF_FOLDER_NAME && !await findBookshelfFolderId({ id: rootId })) {
     throw Error("Choose another pack name. Bookshelf is reserved for History Timeline.");
   }
 }
 
 async function packFolders() {
-  const rootId = await getOrCreateRootFolderId();
-  const [root] = await chrome.bookmarks.getSubTree(rootId);
-  if (!Array.isArray(root?.children)) throw Error("Couldn’t read the Tab Packs folder.");
-  const shelfId = await findBookshelfFolderId(root);
-  return root.children.filter(n => !n.url && n.id !== shelfId);
+  const roots = await findRootFolders();
+  const packs = await Promise.all(roots.map(async ({ id }) => {
+    const [root] = await chrome.bookmarks.getSubTree(id);
+    if (!Array.isArray(root?.children)) throw Error("Couldn’t read the Tab Packs folder.");
+    const shelfId = await findBookshelfFolderId(root);
+    return root.children.filter(n => !n.url && n.id !== shelfId && !roots.some(r => r.id === n.id));
+  }));
+  return packs.flat();
 }
 
 async function listSessions(settings) {
@@ -132,19 +168,26 @@ async function filterPacks({ query }) {
     p.children?.some(k => k.url && (matches(k.title) || matches(k.url)))).map(p => p.id);
 }
 
+// Return the root that holds this pack, or null if the folder isn't a pack.
+async function findPackRoot(folder) {
+  const roots = await findRootFolders();
+  const root = roots.find(r => r.id === folder?.parentId);
+  if (!root || folder.url || roots.some(r => r.id === folder.id)) return null;
+  const shelfId = await findBookshelfFolderId({ id: root.id });
+  return folder.id === shelfId ? null : { id: root.id, shelfId };
+}
+
 async function requirePack(folderId) {
-  const [[folder], root, shelf] = await Promise.all([
-    chrome.bookmarks.get(folderId), getOrCreateRootFolderId(), findBookshelfFolderId()
-  ]);
-  if (!folder || folder.url || folder.parentId !== root || folder.id === shelf) throw Error("Pack not found.");
+  const [folder] = await chrome.bookmarks.get(folderId);
+  if (!await findPackRoot(folder)) throw Error("Pack not found.");
   return folder;
 }
 
 async function renameSession({ folderId, title }) {
-  await requirePack(folderId);
+  const { parentId } = await requirePack(folderId);
   if (!title?.trim()) throw Error("Enter a pack name.");
   if (!(await readSettings()).renamePacks) throw Error("Turn on renaming in Settings.");
-  await checkPackTitle(title.trim());
+  await checkPackTitle(title.trim(), parentId);
   const pack = await chrome.bookmarks.update(folderId, { title: title.trim() });
   return { title: pack.title };
 }
@@ -317,7 +360,7 @@ async function saveCurrentWindow({ label, includePinned, windowId, shortcut = fa
     }
     const title = label?.trim() || `Pack ${nowLabel()}`;
     const root = await getOrCreateRootFolderId();
-    if (title === BOOKSHELF_FOLDER_NAME) await checkPackTitle(title);
+    if (title === BOOKSHELF_FOLDER_NAME) await checkPackTitle(title, root);
     const folder = await chrome.bookmarks.create({ parentId: root, title });
     const [{ saved, failed }, groups] = await Promise.all([bookmarkTabs(folder.id, tabs), describeTabGroups(tabs)]);
     if (!saved.length) {

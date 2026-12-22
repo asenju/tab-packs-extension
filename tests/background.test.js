@@ -42,7 +42,7 @@ function loadPorter() {
   };
 }
 
-test("finds a Tab Packs folder anywhere when the cached folder was renamed", async () => {
+test("keeps a renamed folder first and remembers another Tab Packs folder found anywhere", async () => {
   const savedValues = [];
   const chrome = {
     storage: {
@@ -71,9 +71,10 @@ test("finds a Tab Packs folder anywhere when the cached folder was renamed", asy
 
   const background = loadBackground(chrome);
 
-  assert.equal(await background.getOrCreateRootFolderId(), "nested-folder");
+  assert.equal(await background.getOrCreateRootFolderId(), "old-folder");
   assert.equal(savedValues.length, 1);
-  assert.equal(savedValues[0].rootFolderId, "nested-folder");
+  assert.equal(savedValues[0].rootFolderId, "old-folder");
+  assert.equal(savedValues[0].otherRootIds.join(), "nested-folder");
 });
 
 test("allows local HTML and Markdown file URLs in packs and the bookshelf", () => {
@@ -102,14 +103,13 @@ test("lists saved packs in the user's persisted order", async () => {
   const chrome = {
     storage: {
       local: {
-        get: async (key) => key === "rootFolderId"
-          ? { rootFolderId: "root" }
-          : { packOrder: ["second", "first"] },
+        get: async () => ({ rootFolderId: "root", packOrder: ["second", "first"] }),
         set: async () => {}
       }
     },
     bookmarks: {
       get: async () => [{ id: "root", title: "Tab Packs" }],
+      search: async () => [{ id: "root", title: "Tab Packs" }],
       getSubTree: async () => [{
         id: "root",
         children: [
@@ -175,6 +175,7 @@ function fakeChrome({ tabs, failUrls = [] }) {
     },
     bookmarks: {
       get: async () => [{ id: "root", title: "Tab Packs" }],
+      search: async () => [{ id: "root", title: "Tab Packs" }],
       create: async (node) => {
         if (node.url && failUrls.includes(node.url)) throw new Error("quota");
         const bookmark = { id: String(nextId++), ...node };

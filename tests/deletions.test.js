@@ -80,11 +80,14 @@ function fixture() {
   };
   const settings = { undoDeletes: true };
   function load() {
+    const shelfId = () => root.children.find(n => n.id === "shelf")?.id ?? null;
     const context = vm.createContext({
       Date: { now: () => now }, chrome,
       PackSettings: { read: async () => settings },
-      getOrCreateRootFolderId: async () => "root",
-      findBookshelfFolderId: async () => root.children.find(n => n.id === "shelf")?.id ?? null,
+      findRootFolders: async () => [{ id: "root" }],
+      findPackRoot: async folder => folder?.parentId === "root" && !folder.url && folder.id !== shelfId()
+        ? { id: "root", shelfId: shelfId() } : null,
+      findBookshelfFolderId: async () => shelfId(),
       packTitleForWrite: (title, shelfId) => !shelfId && title === "Bookshelf" ? "Bookshelf (pack)" : title,
       packMetaKey: id => "packMeta:" + id
     });

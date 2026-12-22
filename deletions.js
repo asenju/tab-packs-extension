@@ -72,14 +72,15 @@ globalThis.PackDeletes = (() => {
     return { id, title, index, ...(url ? { url } : { children: (children || []).map(copy) }) };
   }
 
-  async function ensurePack(folderId, shelfId) {
-    if (!folderId || shelfId === folderId) throw stale();
-    const [folder] = await chrome.bookmarks.get(folderId);
-    if (!folder || folder.url || folder.parentId !== await getOrCreateRootFolderId()) throw stale();
-    return folder;
+  async function ensurePack(folderId) {
+    const [folder] = folderId ? await chrome.bookmarks.get(folderId) : [];
+    const root = await findPackRoot(folder);
+    if (!root) throw stale();
+    return { folder, shelfId: root.shelfId };
   }
 
-  // A bookmark manager move can place the original shelf inside a pack.
+  // A bookmark manager move can place the original shelf, or a folder of other
+  // packs, inside a pack.
   // Check original and partially restored IDs before any recursive write.
   function protectShelf({ nodes, created }, shelfId) {
     if (!shelfId) return;
@@ -96,7 +97,7 @@ globalThis.PackDeletes = (() => {
     if (links && (!ids.length || ids.some(id => !id))) throw stale();
     let folderId = message.folderId;
     if (links && !folderId) folderId = (await chrome.bookmarks.get(ids[0]))[0].parentId;
-    const folder = await ensurePack(folderId, await findBookshelfFolderId());
+    const { folder } = await ensurePack(folderId);
     const parentId = pack ? folder.parentId : folderId;
     let nodes;
     if (pack) {
@@ -128,6 +129,7 @@ globalThis.PackDeletes = (() => {
     snapshot.groups = meta.groups || {};
     if (pack) {
       protectShelf(snapshot, stored.bookshelfFolderId);
+      for (const root of await findRootFolders()) protectShelf(snapshot, root.id);
       snapshot.order = (stored.packOrder || []).indexOf(folderId);
       snapshot.opened = stored.packLastOpened?.[folderId] || 0;
       snapshot.last = stored.lastSavedFolderId === folderId;
@@ -247,13 +249,15 @@ globalThis.PackDeletes = (() => {
     if (!record) throw Error("Undo is no longer available.");
     const data = (await session().get(key(id)))[key(id)];
     if (!data?.pack && !data?.links) throw Error("Undo is no longer available.");
-    const [shelfId, { bookshelfFolderId }] = await Promise.all([
-      findBookshelfFolderId(), local().get("bookshelfFolderId")
-    ]);
+    let shelfId;
+    if (data.links) ({ shelfId } = await ensurePack(record.parentId));
+    else {
+      if (!(await findRootFolders()).some(r => r.id === record.parentId)) throw stale();
+      shelfId = await findBookshelfFolderId({ id: record.parentId });
+    }
+    const { bookshelfFolderId } = await local().get("bookshelfFolderId");
     protectShelf(data, bookshelfFolderId);
     if (shelfId !== bookshelfFolderId) protectShelf(data, shelfId);
-    if (data.links) await ensurePack(record.parentId, shelfId);
-    if (data.pack && record.parentId !== await getOrCreateRootFolderId()) throw stale();
 
     // Retain successful IDs until a complete restore, including metadata, succeeds.
     // A worker interrupted during deletion may have left some original nodes intact.
