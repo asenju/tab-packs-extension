@@ -190,12 +190,11 @@ test("R2 and R3: concurrent saves claim one window once, preserving undo in that
   assert.equal(second.folderId, undefined);
   assert.equal(second.undoMs, undefined);
   assert.equal(f.session.lastSaveUndo.folderId, first.folderId);
-  assert.deepEqual(f.session.saveUndoHistory, []);
   assert.equal((await f.send("listSessions")).length,1);
   assert.equal(f.created.length,1);
   assert.equal(f.created[0].windowId,7);
   f.restart();
-  assert.equal((await f.send("getUndoableSave")).count,1);
+  assert.equal((await offeredUndo(f)).count,1);
   assert.equal((await f.send("undoLastSave")).reopened,1);
   assert.equal(f.created.at(-1).windowId,7);
 });
@@ -222,7 +221,6 @@ test("A delayed tab query cannot turn an overlapping request into a second pack"
   assert.equal((await second).error, "Already saving this window");
   assert.equal((await f.send("listSessions")).length, 1);
   assert.equal(f.session.lastSaveUndo.folderId, (await first).folderId);
-  assert.deepEqual(f.session.saveUndoHistory, []);
 });
 
 test("R4: local quota after bookmarking leaves a success, warning, working Undo and correct shortcut", async () => {
@@ -232,26 +230,8 @@ test("R4: local quota after bookmarking leaves a success, warning, working Undo 
   const result=await f.send("saveCurrentWindow",{includePinned:true});
   assert.equal(result.savedCount,1);
   assert.match(result.warning,/storage.*full/i);
-  assert.equal((await f.send("getUndoableSave")).available,true);
+  assert.ok(await offeredUndo(f));
   assert.equal(f.session.lastSavedFallback,result.folderId);
-});
-
-test("R5 and R12: parallel rich titles time out, discarded tabs skip injection, order and pending URLs survive",async ()=>{
-  const f=fixture();
-  f.tab("https://busy.test/"); f.tab("",{pendingUrl:"https://next.test/"}); f.tab("https://sleep.test/",{discarded:true});
-  const injected=[];
-  f.chrome.permissions.contains=async()=>true;
-  f.chrome.scripting={executeScript:async ({target})=>{
-    injected.push(target.tabId);
-    if(injected.length===1) await new Promise(resolve=>setTimeout(resolve,750));
-    return [{result:{title:"New title"}}];
-  }};
-  const start=Date.now();
-  const result=await f.send("saveCurrentWindow");
-  assert.ok(Date.now()-start<650);
-  assert.equal(result.savedCount,3);
-  assert.equal(injected.length,2);
-  assert.deepEqual(f.nodes.filter(n=>n.url).map(n=>n.title),["Fallback","New title","Fallback"]);
 });
 
 test("Alt+S excludes pins by default even after an upgrade with the popup checkbox saved", async () => {
@@ -415,7 +395,7 @@ test("Keep a tab that navigates away while its original page is being saved", as
   assert.equal(result.savedCount,1);
   assert.equal(result.closeFailed,1);
   assert.equal(f.tabs[0].pendingUrl,"https://unsaved.test/");
-  assert.equal((await f.send("getUndoableSave")).available,false);
+  assert.equal(await offeredUndo(f),undefined);
 });
 
 test("Alt+R confirmation survives worker restart, targets the original window and reports completion once", async () => {
@@ -446,21 +426,18 @@ test("A restarted worker reports interrupted restores without replaying tabs or 
   assert.ok(f.nodes.some(n=>n.id===id));
 });
 
-test("R13: multiple save records survive restart, retry opens only the failed URL",async()=>{
+test("R13: the save record survives restart, retry opens only the failed URL",async()=>{
   const f=fixture();
   f.tab("https://a.test/"); f.tab("https://b.test/");
-  const a=await f.send("saveCurrentWindow",{label:"First"});
-  f.tab("https://c.test/");
-  const b=await f.send("saveCurrentWindow",{label:"Second"});
+  const saved=await f.send("saveCurrentWindow",{label:"First"});
   f.restart();
   const create=f.chrome.tabs.create;
   f.chrome.tabs.create=props=>props.url.includes("b.test")?Promise.reject(Error("fail")):create(props);
-  const attempt=await f.send("undoLastSave",{folderId:a.folderId});
+  const attempt=await f.send("undoLastSave",{folderId:saved.folderId});
   assert.equal(attempt.failed,1);
   f.chrome.tabs.create=create;
-  assert.equal((await f.send("undoLastSave",{folderId:a.folderId})).reopened,1);
-  assert.equal((await f.send("undoLastSave",{folderId:b.folderId})).reopened,1);
-  assert.deepEqual(f.tabs.map(t=>t.url),["https://a.test/","https://b.test/","https://c.test/"]);
+  assert.equal((await f.send("undoLastSave",{folderId:saved.folderId})).reopened,1);
+  assert.deepEqual(f.tabs.map(t=>t.url),["https://a.test/","https://b.test/"]);
 });
 
 test("Popup state includes the original deletion time for comparison with saves after restart", async () => {
@@ -474,14 +451,12 @@ test("Popup state includes the original deletion time for comparison with saves 
   assert.equal(state.deletes[0].at, at);
 });
 
-test("A legacy lastSaveUndo entry stays readable across an upgrade and a subsequent save",async()=>{
+test("A legacy lastSaveUndo entry stays usable until a new save replaces it",async()=>{
   const f=fixture();
-  f.session.lastSaveUndo={at:Date.now(),label:"Before",windowId:3,tabs:[{url:"https://old/"}]};
-  assert.equal((await f.send("getUndoableSave")).label,"Before");
-  f.tab("https://new/");
-  await f.send("saveCurrentWindow",{label:"After"});
-  const result=await f.send("undoLastSave",{at:f.session.saveUndoHistory[0].at,label:"Before"});
-  assert.equal(result.label,"Before");
+  const at=Date.now();
+  f.session.lastSaveUndo={at,label:"Before",windowId:3,tabs:[{url:"https://old/"}]};
+  assert.equal((await offeredUndo(f)).label,"Before");
+  assert.equal((await f.send("undoLastSave",{at})).label,"Before");
   assert.equal(f.tabs.at(-1).url,"https://old/");
 });
 
@@ -855,4 +830,187 @@ test("Packs hidden by an earlier rename come back when the folder gets its old n
   await f.chrome.bookmarks.update(old, {title: "Mine"});
   assert.deepEqual(titlesOf(await f.send("listSessions")), ["Work"]);
   assert.deepEqual(folders(f), ["Mine", "Work"]);
+});
+
+
+function groupApi(f) {
+  const groups = [];
+  f.chrome.tabs.group = async ({ tabIds, createProperties }) => {
+    const id = 100 + groups.length;
+    groups.push({ id, tabIds: [...tabIds], windowId: createProperties.windowId });
+    return id;
+  };
+  f.chrome.tabGroups = {
+    get: async () => ({ title: "Docs", color: "green" }),
+    update: async (id, props) => Object.assign(groups.find(g => g.id === id), props)
+  };
+  return groups;
+}
+
+test("Open restores saved pins and groups in this window without touching existing tabs", async () => {
+  const f = fixture();
+  const groups = groupApi(f);
+  const folderId = await f.pack("Work", 4);
+  const [a, b, c] = f.nodes.filter(n => n.url);
+  f.settings["packMeta:" + folderId] = {
+    tabs: { [a.id]: { pinned: true, groupKey: "" }, [b.id]: { pinned: false, groupKey: "5" }, [c.id]: { pinned: false, groupKey: "5" } },
+    groups: { 5: { title: "Docs", color: "green" } }
+  };
+  f.tab("https://mine.test/", { pinned: true });
+  f.tab("https://grouped.test/", { groupId: 7 });
+  const mine = structuredClone(f.tabs);
+  await f.send("openSession", { folderId, windowId: 3 });
+  await settle();
+  assert.deepEqual(f.created.map(t => !!t.pinned), [true, false, false, false]);
+  assert.equal(groups.length, 1);
+  const added = f.tabs.slice(2);
+  assert.deepEqual(groups[0].tabIds, [added[1].id, added[2].id]);
+  assert.equal(groups[0].title, "Docs");
+  assert.deepEqual(f.tabs.slice(0, 2), mine);
+});
+
+test("Open keeps pins and groups for a subset of a pack", async () => {
+  const f = fixture();
+  const groups = groupApi(f);
+  const folderId = await f.pack("Work", 3);
+  const [a, b] = f.nodes.filter(n => n.url);
+  const meta = { tabs: { [a.id]: { pinned: true, groupKey: "" }, [b.id]: { pinned: false, groupKey: "g" } }, groups: { g: { title: "G", color: "red" } } };
+  f.settings["packMeta:" + folderId] = meta;
+  await f.scope.openSession({ folderId, windowId: 3, items: [b] });
+  assert.deepEqual(f.created.map(t => [t.url, !!t.pinned]), [[b.url, false]]);
+  assert.equal(groups.length, 1);
+});
+
+test("Open with shared pins does not duplicate a pin already in the window", async () => {
+  const f = fixture({ mirrorPinnedTabs: true, pinnedUrls: [], pinListInitialized: true });
+  groupApi(f);
+  f.chrome.windows.get = async id => ({ id, type: "normal" });
+  const folderId = await f.pack("Work", 2);
+  const [a] = f.nodes.filter(n => n.url);
+  f.settings["packMeta:" + folderId] = { tabs: { [a.id]: { pinned: true, groupKey: "" } }, groups: {} };
+  f.tab(a.url, { pinned: true });
+  await f.send("openSession", { folderId, windowId: 3 });
+  await settle(); await settle();
+  assert.equal(f.tabs.filter(t => t.url === a.url).length, 1);
+  assert.equal(f.tabs.length, 2);
+});
+
+const offeredUndo = async f => (await f.send("getPopupState")).saves[0];
+
+function ageUndo(f, ms = 3600000) {
+  f.session.lastSaveUndo.at -= ms;
+}
+
+async function savePack(f, urls, label = "Work") {
+  for (const url of urls) f.tab(url);
+  return f.send("saveCurrentWindow", { label, windowId: 3 });
+}
+
+test("Undo stays available after the toast time and survives a worker restart", async () => {
+  const f = fixture();
+  const { folderId } = await savePack(f, ["https://a.test/"]);
+  ageUndo(f);
+  f.restart();
+  const undo = await offeredUndo(f);
+  assert.equal(undo?.folderId, folderId);
+  assert.equal(undo.remainingMs, 0);
+  assert.equal((await f.send("undoLastSave", { folderId })).reopened, 1);
+  assert.equal(await offeredUndo(f), undefined);
+});
+
+test("The next save replaces the Undo, including a save that closes nothing", async () => {
+  const f = fixture({ neverClose: true, neverCloseSites: ["kept.test"] });
+  const first = await savePack(f, ["https://a.test/"], "First");
+  const second = await savePack(f, ["https://b.test/"], "Second");
+  assert.equal((await offeredUndo(f)).folderId, second.folderId);
+  assert.match((await f.send("undoLastSave", { folderId: first.folderId })).error, /no longer/);
+  f.tabs.splice(0);
+  await savePack(f, ["https://kept.test/"], "Third");
+  assert.equal(await offeredUndo(f), undefined);
+});
+
+test("Undo skips tabs that are already open again, but not ones that stayed open", async () => {
+  const f = fixture();
+  f.tab("https://same.test/", { windowId: 9 });
+  const { folderId } = await savePack(f, ["https://same.test/", "https://same.test/", "https://b.test/"]);
+  ageUndo(f);
+  f.tab("https://same.test/", { windowId: 4 }); // the user opened one copy again
+  const before = f.created.length;
+  const result = await f.send("undoLastSave", { folderId });
+  assert.equal(result.reopened, 2);
+  assert.equal(result.reused, 1);
+  assert.deepEqual(f.created.slice(before).map(t => t.url).sort(), ["https://b.test/", "https://same.test/"]);
+});
+
+test("Undo after the whole pack was opened again creates nothing", async () => {
+  const f = fixture();
+  const { folderId } = await savePack(f, ["https://a.test/", "https://b.test/"]);
+  await f.send("openSession", { folderId, windowId: 3 });
+  await settle();
+  const count = f.tabs.length, created = f.created.length;
+  const result = await f.send("undoLastSave", { folderId });
+  assert.deepEqual([result.reopened, result.reused], [0, 2]);
+  assert.equal(f.tabs.length, count);
+  assert.equal(f.created.length, created);
+});
+
+test("Undo never changes an edited, renamed or deleted pack", async () => {
+  for (const change of ["edited", "renamed", "deleted"]) {
+    const f = fixture();
+    const { folderId } = await savePack(f, ["https://a.test/", "https://b.test/"]);
+    if (change === "edited") f.add(folderId, "New", "https://new.test/");
+    if (change === "renamed") await f.send("renameSession", { folderId, title: "Later" });
+    if (change === "deleted") await f.chrome.bookmarks.removeTree(folderId);
+    const before = structuredClone(f.nodes);
+    const result = await f.send("undoLastSave", { folderId });
+    assert.equal(result.reopened, 2, change);
+    assert.deepEqual(f.nodes, before, change);
+    assert.equal(result.packTitle, change === "deleted" ? null : change === "renamed" ? "Later" : "Work", change);
+  }
+});
+
+test("A retried Undo reopens the failed copy of a duplicate tab", async () => {
+  const f = fixture();
+  const { folderId } = await savePack(f, ["https://d.test/", "https://d.test/"]);
+  const create = f.chrome.tabs.create;
+  let calls = 0;
+  f.chrome.tabs.create = props => ++calls === 2 ? Promise.reject(Error("fail")) : create(props);
+  assert.equal((await f.send("undoLastSave", { folderId })).failed, 1);
+  assert.equal((await f.send("undoLastSave", { folderId })).reopened, 1);
+  assert.equal(f.tabs.filter(t => t.url === "https://d.test/").length, 2);
+});
+
+test("A backup skips a bookmark that is not a web or file link and names it", async () => {
+  const f = fixture();
+  const folderId = await f.pack("Reading", 2);
+  const bad = f.add(folderId, "Bookmarklet", "javascript:void(0)");
+  f.add(folderId, "", "chrome://version/");
+  f.settings["packMeta:" + folderId] = { tabs: { [bad.id]: { pinned: true, groupKey: "" } }, groups: {} };
+  const result = await f.send("exportBackup");
+  assert.equal(result.error, undefined);
+  assert.equal(result.data.packs[0].children.length, 2);
+  assert.deepEqual(Array.from(result.skipped, s => ({ ...s })), [
+    { pack: "Reading", title: "Bookmarklet" }, { pack: "Reading", title: "chrome://version/" }
+  ]);
+  assert.equal((await f.send("importBackup", { data: result.data })).packs, 1);
+});
+
+test("Saving uses Chrome's tab title without injecting into pages", async () => {
+  const f = fixture();
+  f.chrome.permissions.contains = async () => true;
+  f.chrome.scripting = { executeScript: async () => { throw Error("Must not inject"); } };
+  f.tab("https://busy.test/", { title: " Busy " });
+  f.tab("", { pendingUrl: "https://next.test/" });
+  f.tab("https://sleep.test/", { discarded: true, title: "" });
+  const result = await f.send("saveCurrentWindow");
+  assert.equal(result.savedCount, 3);
+  assert.deepEqual(f.nodes.filter(n => n.url).map(n => n.title), ["Busy", "Fallback", "sleep.test"]);
+});
+
+test("Messages that no page sends are rejected", async () => {
+  const f = fixture();
+  for (const action of ["closeUrl", "closeSession", "closeTabsByUrlsList", "getUndoableSave",
+    "hasAllUrlsPermission", "requestAllUrlsPermission", "removeAllUrlsPermission"]) {
+    assert.match((await f.send(action, { folderId: "1", urls: [] })).error, /Unknown action/, action);
+  }
 });

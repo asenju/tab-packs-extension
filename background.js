@@ -215,64 +215,20 @@ async function getSessionItems(folderId) {
   return kids.filter(k => k.url).map(linkItem);
 }
 
-// --- Rich title collection (optional permission) ---
-async function hasAllUrlsPermission() {
-  try {
-    return await chrome.permissions.contains({ origins: ["<all_urls>"] });
-  } catch (e) {
-    return false;
-  }
-}
-
-async function collectTabTitle(tabId) {
-  try {
-    const [inj] = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: () => {
-        const txt = (sel, attr) => {
-          const el = document.querySelector(sel);
-          if (!el) return "";
-          return (attr ? el.getAttribute(attr) : (el.textContent || "")).trim() || "";
-        };
-        const bestTitle =
-          document.title?.trim() ||
-          txt('meta[property="og:title"]', 'content') ||
-          txt('meta[name="twitter:title"]', 'content') ||
-          txt('meta[property="og:site_name"]', 'content') ||
-          "";
-        return { title: bestTitle };
-      }
-    });
-    if (inj && inj.result && inj.result.title) {
-      return inj.result.title;
-    }
-  } catch (e) {}
-  return "";
-}
-
-
 function savable(tabs, includePinned = true) {
   return tabs.map(t => ({ ...t, url: t.url || t.pendingUrl }))
     .filter(t => isSavableUrl(t.url) && (includePinned || !t.pinned));
 }
 
-async function titleFor(tab, rich) {
-  let title = tab.title?.trim();
-  if (rich && tab.id != null && !tab.discarded) {
-    let timer;
-    try {
-      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(""), 300); });
-      title = await Promise.race([collectTabTitle(tab.id), timeout]) || title;
-    } finally { clearTimeout(timer); }
-  }
+function titleFor(tab) {
+  const title = tab.title?.trim();
   return title && title !== tab.url ? title : prettyUrl(tab.url);
 }
 
-// Wait for the titles together, then issue writes in source order. Never sort
-// by completion time, even if a page is busy or a bookmark fails.
+// Issue writes in source order. Never sort by completion time, even if a
+// bookmark fails.
 async function bookmarkTabs(parentId, tabs) {
-  const rich = await hasAllUrlsPermission();
-  const titles = await Promise.all(tabs.map(tab => titleFor(tab, rich)));
+  const titles = tabs.map(titleFor);
   const created = await Promise.allSettled(tabs.map((tab, i) =>
     chrome.bookmarks.create({ parentId, title: titles[i], url: tab.url })));
   const saved = [], failed = [];
@@ -304,14 +260,15 @@ async function addTabsToExistingPack({ folderId, tabIds, includePinned }) {
   return { ...await appendTabs(folderId, selected), packTitle: folder.title };
 }
 
-const UNDO_SAVE_MS = 15000;
+// How long the popup shows the save result beside Undo. Undo itself stays.
+const UNDO_TOAST_MS = 15000;
 const UNDO_SAVE_KEY = "lastSaveUndo";
 
 function packMetaKey(folderId) {
   return `packMeta:${folderId}`;
 }
 
-// Session storage clears on browser restart, which suits a short undo window.
+// Session storage clears on browser restart, which is when Undo ends.
 function undoStorage() {
   return chrome.storage.session || chrome.storage.local;
 }
@@ -367,6 +324,8 @@ async function saveCurrentWindow({ label, includePinned, windowId, shortcut = fa
       await chrome.bookmarks.removeTree(folder.id);
       return { savedCount: 0, failed, error: "Could not save any tabs. Nothing was closed." };
     }
+    // This save replaces the previous Undo, even if it ends up closing nothing.
+    await undoStorage().remove(UNDO_SAVE_KEY).catch(console.warn);
 
     const notes = [];
     const candidates = saved.map(s => s.tab).filter(tab =>
@@ -410,15 +369,17 @@ async function saveCurrentWindow({ label, includePinned, windowId, shortcut = fa
       protectedCount: saved.length - candidates.length, undoMs: 0
     };
     if (closed.length) {
+      // Tabs still open at these addresses don't count as reopened later.
+      const closedIds = new Set(closed.map(t => t.id));
+      const openIds = (await tabsAt(closed).catch(() => [])).map(t => t.id).filter(id => !closedIds.has(id));
       const record = {
         ...result, at: Date.now(), windowId: target ?? keepTab.windowId, keepTabId: keepTab.id,
-        groups, warning: notes.join(" "),
+        groups, warning: notes.join(" "), openIds,
         tabs: closed.map(t => ({ url: t.url, pinned: !!t.pinned, groupKey: groupKeyFor(t, groups) }))
       };
       try {
-        const history = await recentSaves();
-        await undoStorage().set({ [UNDO_SAVE_KEY]: record, saveUndoHistory: history.slice(0, 9) });
-        result.undoMs = UNDO_SAVE_MS;
+        await undoStorage().set({ [UNDO_SAVE_KEY]: record });
+        result.undoMs = UNDO_TOAST_MS;
       } catch {
         const warning = "Undo is unavailable. Reopen the saved pack from the list.";
         notes.push(warning);
@@ -435,21 +396,32 @@ async function saveCurrentWindow({ label, includePinned, windowId, shortcut = fa
   finally { savingWindows.delete(target); }
 }
 
-async function recentSaves() {
-  const stored = await undoStorage().get([UNDO_SAVE_KEY, "saveUndoHistory"]);
-  return [stored[UNDO_SAVE_KEY], ...(stored.saveUndoHistory || [])].filter(record =>
-    record?.tabs?.length && Date.now() - record.at < UNDO_SAVE_MS);
+async function lastSave() {
+  const record = (await undoStorage().get(UNDO_SAVE_KEY))[UNDO_SAVE_KEY];
+  return record?.tabs?.length ? record : null;
 }
 
 function saveSummary(record) {
-  if (!record) return { available: false };
-  const { tabs, groups, keepTabId, windowId, ...summary } = record;
-  return { ...summary, available: true, remainingMs: UNDO_SAVE_MS - (Date.now() - record.at),
+  const { tabs, groups, keepTabId, windowId, openIds, ...summary } = record;
+  return { ...summary, remainingMs: Math.max(0, UNDO_TOAST_MS - (Date.now() - record.at)),
     count: tabs.length, savedCount: record.savedCount ?? tabs.length };
 }
 
-async function getUndoableSave() {
-  return saveSummary((await recentSaves())[0]);
+// Open tabs in any regular window at one of these addresses.
+async function tabsAt(entries) {
+  const urls = new Set(entries.map(t => t.url));
+  return (await chrome.tabs.query({})).filter(t => !t.incognito && urls.has(t.pendingUrl || t.url));
+}
+
+// A tab opened at a saved address since the save already stands in for it.
+async function stillClosed(undo) {
+  const before = new Set(undo.openIds);
+  const reopened = (await tabsAt(undo.tabs)).filter(t => !before.has(t.id)).map(t => t.pendingUrl || t.url);
+  return undo.tabs.filter(entry => {
+    const i = reopened.indexOf(entry.url);
+    if (i >= 0) reopened.splice(i, 1);
+    return i < 0;
+  });
 }
 
 async function removeBlank(id) {
@@ -459,30 +431,37 @@ async function removeBlank(id) {
 }
 
 async function undoLastSave({ folderId, at, confirmedCount } = {}) {
-  const records = await recentSaves();
-  const undo = folderId ? records.find(record => record.folderId === folderId)
-    : at ? records.find(record => !record.folderId && record.at === at) : records[0];
-  if (!undo) throw Error("Undo is no longer available.");
+  const undo = await lastSave();
+  if (!undo || (folderId ? undo.folderId !== folderId : at && (undo.folderId || undo.at !== at))) {
+    throw Error("Undo is no longer available.");
+  }
   const settings = await readSettings();
-  if (needsConfirmation(settings, undo.tabs.length, confirmedCount)) {
-    return { needsConfirmation: true, count: undo.tabs.length };
+  const pending = await stillClosed(undo);
+  if (needsConfirmation(settings, pending.length, confirmedCount)) {
+    return { needsConfirmation: true, count: pending.length };
   }
   let windowId = undo.windowId, first;
-  try { await chrome.windows.get(windowId); }
-  catch {
-    const win = await chrome.windows.create({ url: undo.tabs[0].url, focused: true });
-    windowId = win.id;
-    first = win.tabs?.[0] || (await chrome.tabs.query({ windowId }))[0];
+  let result = { opened: 0, reused: 0, failed: [], layoutFailed: false };
+  if (pending.length) {
+    try { await chrome.windows.get(windowId); }
+    catch {
+      const win = await chrome.windows.create({ url: pending[0].url, focused: true });
+      windowId = win.id;
+      first = win.tabs?.[0] || (await chrome.tabs.query({ windowId }))[0];
+    }
+    result = await openEntriesInWindow(windowId, pending, undo.groups || {}, first, settings.mirrorPinnedTabs);
+    if ((result.opened || result.reused) && !first) await removeBlank(undo.keepTabId);
   }
-  const { opened, failed, reused, layoutFailed } = await openEntriesInWindow(
-    windowId, undo.tabs, undo.groups || {}, first, settings.mirrorPinnedTabs);
-  if ((opened || reused) && !first) await removeBlank(undo.keepTabId);
+  const { opened, failed, layoutFailed } = result;
+  const reused = result.reused + undo.tabs.length - pending.length;
   if (failed.length) {
-    undo.tabs = failed;
-    undo.windowId = windowId;
-  } else records.splice(records.indexOf(undo), 1);
-  await undoStorage().set({ [UNDO_SAVE_KEY]: records[0] || null, saveUndoHistory: records.slice(1) });
-  return { reopened: opened, label: undo.label, failed: failed.length, reused,
+    const openIds = (await tabsAt(failed)).map(t => t.id);
+    await undoStorage().set({ [UNDO_SAVE_KEY]: { ...undo, tabs: failed, windowId, openIds } });
+  } else await undoStorage().remove(UNDO_SAVE_KEY);
+  // The pack may have been renamed or deleted since. Undo never changes it.
+  const packTitle = undo.folderId
+    ? await chrome.bookmarks.get(undo.folderId).then(([pack]) => pack.title, () => null) : null;
+  return { reopened: opened, label: undo.label, packTitle, failed: failed.length, reused,
     warning: layoutFailed ? "Chrome couldn’t restore all pins and groups." : "" };
 }
 
@@ -536,22 +515,30 @@ async function openEntriesInWindow(windowId, entries, groups = {}, firstTab, mir
   return { opened, reused, grouped, failed, layoutFailed, total };
 }
 
-async function openSessionInNewWindow({ folderId, items }, mirror) {
+// A pack's pages with their saved pins and groups. Older packs have neither.
+async function packEntries(folderId, items) {
   const bookmarks = items || (await chrome.bookmarks.getChildren(folderId)).filter(k => isSavableUrl(k.url));
-  if (!bookmarks.length) throw Error("This pack has no pages to open.");
   const key = packMetaKey(folderId);
   const meta = (await chrome.storage.local.get(key))[key] || {};
-  const entries = bookmarks.map(b => ({
-    url: b.url, pinned: !!meta.tabs?.[b.id]?.pinned, groupKey: meta.tabs?.[b.id]?.groupKey || ""
-  }));
+  return {
+    groups: meta.groups,
+    entries: bookmarks.map(b => ({
+      url: b.url, pinned: !!meta.tabs?.[b.id]?.pinned, groupKey: meta.tabs?.[b.id]?.groupKey || ""
+    }))
+  };
+}
+
+async function openSessionInNewWindow({ folderId, items }, mirror) {
+  const { entries, groups } = await packEntries(folderId, items);
+  if (!entries.length) throw Error("This pack has no pages to open.");
   const win = await chrome.windows.create({ url: entries[0].url, focused: true });
   const first = win.tabs?.[0] || (await chrome.tabs.query({ windowId: win.id }))[0];
-  return openEntriesInWindow(win.id, entries, meta.groups, first, mirror);
+  return openEntriesInWindow(win.id, entries, groups, first, mirror);
 }
 
 async function openSession({ folderId, windowId, items }, mirror) {
-  const bookmarks = items || (await chrome.bookmarks.getChildren(folderId)).filter(k => isSavableUrl(k.url));
-  return openEntriesInWindow(windowId ?? (await chrome.windows.getCurrent()).id, bookmarks.map(b => ({ url: b.url })), {}, null, mirror);
+  const { entries, groups } = await packEntries(folderId, items);
+  return openEntriesInWindow(windowId ?? (await chrome.windows.getCurrent()).id, entries, groups, null, mirror);
 }
 
 async function openUrl({ url }) {
@@ -564,29 +551,6 @@ async function openUrl({ url }) {
 async function removeTabs(tabs) {
   const results = await Promise.allSettled(tabs.map(tab => chrome.tabs.remove(tab.id)));
   return tabs.filter((_tab, index) => results[index].status === "fulfilled");
-}
-
-async function closeTabsByUrls({ urls, currentWindowOnly = true }) {
-  const list = (urls || []).filter(u => isSavableUrl(u));
-  if (!list.length) return { closed: 0 };
-
-  const q = currentWindowOnly ? { currentWindow: true } : {};
-  const tabs = await chrome.tabs.query(q);
-  const set = new Set(list);
-
-  const matching = (tabs || []).filter(tab => tab.id && !tab.pinned && set.has(tab.url));
-  const closed = await removeTabs(matching);
-  return { closed: closed.length, failed: matching.length - closed.length };
-}
-
-async function closeUrl({ url }) {
-  return closeTabsByUrls({ urls: [url], currentWindowOnly: true });
-}
-
-async function closeSession({ folderId }) {
-  const kids = await chrome.bookmarks.getChildren(folderId);
-  const urls = kids.filter(k => !!k.url && isSavableUrl(k.url)).map(k => k.url);
-  return closeTabsByUrls({ urls, currentWindowOnly: true });
 }
 
 async function latestFolder() {
@@ -736,13 +700,13 @@ async function openMany(message) {
 async function getPopupState() {
   const settings = readSettings();
   const state = recovery.then(() => Promise.all([
-    recentSaves(), PackDeletes.pending(), undoStorage().get(["popupNotice", "pendingRestore", "restoreJobs"])
-  ])).catch(() => [[], [], { popupNotice: { at: Date.now(), text: "Couldn’t load Undo. Reopen Tab Packs to try again." } }]);
-  const [packs, prefs, [saves, deletes, session]] = await Promise.all([listSessions(settings), settings, state]);
+    lastSave(), PackDeletes.pending(), undoStorage().get(["popupNotice", "pendingRestore", "restoreJobs"])
+  ])).catch(() => [null, [], { popupNotice: { at: Date.now(), text: "Couldn’t load Undo. Reopen Tab Packs to try again." } }]);
+  const [packs, prefs, [save, deletes, session]] = await Promise.all([listSessions(settings), settings, state]);
   const { popupNotice, pendingRestore, restoreJobs } = session;
   const active = Object.keys(restoreJobs || {}).length > 0;
   return {
-    packs, settings: prefs, saves: saves.map(saveSummary), deletes,
+    packs, settings: prefs, saves: save ? [saveSummary(save)] : [], deletes,
     notice: active ? "Opening tabs…" : Date.now() - popupNotice?.at < 300000 ? popupNotice.text : "",
     pendingRestore: Date.now() - pendingRestore?.at < 60000 ? pendingRestore : null
   };
@@ -772,7 +736,6 @@ async function handleMessage(m, reply) {
     case "getSessionItems": return getSessionItems(m.folderId);
     case "filterPacks": return filterPacks(m);
     case "saveCurrentWindow": return saveCurrentWindow(m);
-    case "getUndoableSave": return getUndoableSave();
     case "undoLastSave": return serialize(() => undoLastSave(m));
     case "renameSession": return serialize(() => renameSession(m));
     case "reorderSessions": return serialize(() => reorderSessions(m));
@@ -786,9 +749,6 @@ async function handleMessage(m, reply) {
       await serialize(() => takePendingRestore(m));
       return { dismissed: true };
     case "openUrl": return openUrl(m);
-    case "closeUrl": return closeUrl(m);
-    case "closeSession": return closeSession(m);
-    case "closeTabsByUrlsList": return closeTabsByUrls({ urls: m.urls });
     case "addTabsToExistingPack":
     case "addCurrentWindowToExistingPack": return serialize(() => addTabsToExistingPack(m));
     case "getCurrentWindowTabs":
@@ -802,13 +762,12 @@ async function handleMessage(m, reply) {
     case "deleteSession": return serialize(() => PackDeletes.remove(m));
     case "undoDelete": return serialize(() => PackDeletes.undo(m));
     case "openTabs": return openMany(m);
-    case "hasAllUrlsPermission": return { has: await hasAllUrlsPermission() };
-    case "requestAllUrlsPermission": return { granted: await chrome.permissions.request({ origins: ["<all_urls>"] }) };
-    case "removeAllUrlsPermission": return { removed: await chrome.permissions.remove({ origins: ["<all_urls>"] }) };
     case "exportBackup":
     case "importBackup": return serialize(async () => {
       if (!(await readSettings()).fullBackup) throw Error("Turn on full backups in Settings.");
-      return m.action === "exportBackup" ? { data: await PackBackup.exportAll() } : PackBackup.importAll(m.data);
+      if (m.action === "importBackup") return PackBackup.importAll(m.data);
+      const skipped = [];
+      return { data: await PackBackup.exportAll(skipped), skipped };
     });
     default: throw Error("Unknown action.");
   }

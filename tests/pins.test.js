@@ -451,6 +451,20 @@ test("A navigated pin cannot stand in for a missing page when the pack is restor
   assert.deepEqual(f.pins(main), [C]);
 });
 
+test("Open with shared pins keeps one pin per page, in any window", async () => {
+  const f = browser();
+  const main = f.addWin(1, [pin(A), {url: C}]);
+  const other = f.addWin(2, []);
+  await f.enable();
+  await f.send("saveCurrentWindow", {includePinned:true});
+  assert.deepEqual(f.pins(main), []);
+  await f.command("restore_last");
+  await f.idle();
+  assert.deepEqual(f.pins(main), [A]);
+  assert.deepEqual(f.pins(other), [A]);
+  assert.equal(main.tabs.filter(t => t.url === A).length, 1);
+});
+
 test("When two pins change at once, both updates persist and echo events do not undo them", async () => {
   const f = browser();
   const main = f.addWin(1, [{url:A},{url:B}]);

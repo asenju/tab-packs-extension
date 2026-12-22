@@ -59,7 +59,7 @@ test("never-close hosts are normalized and match only the site and its subdomain
 
 test("the options page exposes every preference, permission, shortcut and legacy panel setting", () => {
   const html = read("options.html");
-  for (const id of [...Object.keys(defaults), "addToPackOpen", "richTitles", "shortcuts", "reset"]) {
+  for (const id of [...Object.keys(defaults), "addToPackOpen", "shortcuts", "reset"]) {
     assert.equal(html.split('id="' + id + '"').length, 2, id);
   }
   assert.match(html, /<link rel="icon"/);
@@ -79,7 +79,7 @@ test("Saving a window and adding to a saved pack have separate settings headings
   const sections = read("options.html").match(/<section>[\s\S]*?<\/section>/g);
   const saving = sections.find(s => s.includes("<h2>Saving tabs</h2>"));
   const adding = sections.find(s => s.includes('id="addIncludePinned"'));
-  assert.match(saving, /id="richTitles"[\s\S]*id="neverClose"[\s\S]*id="neverCloseSites"/);
+  assert.match(saving, /id="includePinned"[\s\S]*id="neverClose"[\s\S]*id="neverCloseSites"/);
   assert.doesNotMatch(saving, /id="addIncludePinned"/);
   assert.match(adding, /<h2>Adding[^<]*<\/h2>[\s\S]*id="addToPackOpen"/);
 });
@@ -96,17 +96,8 @@ async function openOptions() {
     };
     return controls[id];
   }
-  let permission = false;
   const events = {};
   const listeners = key => ({ addListener(fn) { events[key] = fn; } });
-  Object.assign(ctx.chrome, {
-    permissions: {
-      contains: async () => permission,
-      request: async () => (permission = true),
-      remove: async () => { permission = false; return true; },
-      onAdded: listeners("onAdded"), onRemoved: listeners("onRemoved")
-    }
-  });
   ctx.chrome.storage.onChanged = listeners("changed");
   ctx.localStorage = {
     addToPackOpen: "1",
@@ -124,11 +115,7 @@ test("reset restores settings and the legacy panel without touching packs or the
   const { ctx, controls, stored } = await openOptions();
   assert.equal(controls.oneShot.checked, true);
   assert.equal(controls.addToPackOpen.checked, true);
-  controls.richTitles.checked = true;
-  await controls.richTitles.dispatch("change");
-  assert.equal(await ctx.chrome.permissions.contains(), true);
   await controls.reset.dispatch("click");
-  assert.equal(await ctx.chrome.permissions.contains(), false);
   assert.equal(ctx.localStorage.addToPackOpen, "0");
   assert.deepEqual(structuredClone(stored), { ...defaults, packOrder: ["21"], "packMeta:21": { tabs: {} } });
   assert.equal(controls.oneShot.checked, false);

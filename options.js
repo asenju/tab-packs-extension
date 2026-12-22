@@ -1,7 +1,6 @@
 document.addEventListener("DOMContentLoaded", async () => {
   const byId = id => document.getElementById(id);
   const { defaults, normalize, parseSites } = PackSettings;
-  const origins = { origins: ["<all_urls>"] };
   const reset = byId("reset");
   const preferences = byId("preferences");
   const status = byId("status");
@@ -26,10 +25,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     else input.value = Array.isArray(value) ? value.join("\n") : String(value);
   }
 
-  async function refreshPermission() {
-    byId("richTitles").checked = await chrome.permissions.contains(origins);
-  }
-
   function displayPins(urls) {
     const n = Array.isArray(urls) ? urls.length : 0;
     byId("pinCount").textContent = n + (n === 1 ? " pin" : " pins");
@@ -52,7 +47,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     for (const [key, value] of Object.entries(settings)) display(key, value);
     byId("addToPackOpen").checked = localStorage.getItem("addToPackOpen") === "1";
     updateDependencies();
-    await refreshPermission();
     return errors !== null;
   }
 
@@ -115,17 +109,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     localStorage.setItem("addToPackOpen", byId("addToPackOpen").checked ? "1" : "0");
   }));
 
-  byId("richTitles").addEventListener("change", () => edit(async () => {
-    // Permission requests must originate directly from this user gesture.
-    const enable = byId("richTitles").checked;
-    if (enable) await chrome.permissions.request(origins);
-    else await chrome.permissions.remove(origins);
-    await refreshPermission();
-    if (byId("richTitles").checked !== enable) {
-      throw new Error(enable ? "Access declined. Tab Packs will use tab titles." : "Chrome didn’t remove site access.");
-    }
-  }));
-
   byId("shortcuts").addEventListener("click", async () => {
     try {
       await chrome.tabs.create({ url: "chrome://extensions/shortcuts" });
@@ -139,9 +122,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     await edit(async () => {
       await chrome.storage.local.set(defaults);
       localStorage.setItem("addToPackOpen", "0");
-      if (await chrome.permissions.contains(origins)) await chrome.permissions.remove(origins);
       await load();
-      if (byId("richTitles").checked) throw new Error("Settings reset, but Chrome kept site access.");
     }, "Defaults restored.");
     preferences.disabled = false;
   });
@@ -163,9 +144,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   window.addEventListener("storage", event => {
     if (event.key === "addToPackOpen") byId("addToPackOpen").checked = event.newValue === "1";
   });
-  const permissionChanged = () => refreshPermission().catch(() => report("Couldn’t check site access. Reload to try again.", true));
-  chrome.permissions.onAdded.addListener(permissionChanged);
-  chrome.permissions.onRemoved.addListener(permissionChanged);
 
   try {
     const hasStatus = await load();

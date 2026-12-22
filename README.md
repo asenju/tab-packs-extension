@@ -19,8 +19,8 @@ Save a Chrome window as a named bookmark folder, then reopen its tabs when you w
 
 1. Open Tab Packs and give the window a name. Leave the name blank to use the date and time.
 2. Clear **Include pinned tabs** if you want to leave your pins open. The popup includes them at first and remembers your choice by default.
-3. Click **Save window**. The extension creates a folder under **Tab Packs** in Chrome bookmarks. To reopen the closed tabs and keep the pack, click **Undo** within 15 seconds.
-4. Under **Saved packs**, choose **Open** to add the pages to the current window. Choose **Open in new window** to restore saved pins and tab groups too.
+3. Click **Save window**. The extension creates a folder under **Tab Packs** in Chrome bookmarks. To reopen the closed tabs and keep the pack, click **Undo**. If you close the popup first, **Undo last save** stays under the pack name field until you close the browser or save again. Undo skips tabs you have already reopened.
+4. Under **Saved packs**, choose **Open** to add the pages to the current window, or **Open in new window** to give them their own. Both restore saved pins and tab groups.
 
 To save links **without closing tabs**, expand **Add tabs to a saved pack**, choose a pack and click **Add window** or **Pick specific tabs**. Tab Packs skips duplicate URLs when adding to a pack. You can set this section to open by default in Settings.
 
@@ -41,7 +41,7 @@ On macOS, use Option instead of Alt. You can change the save and restore shortcu
 | Setting | What it does |
 | --- | --- |
 | **Alt+S includes pinned tabs** | The shortcut leaves pins open by default, even if the popup includes them. Enable this to save and close pins with the shortcut. |
-| **Restore in a new window** | Let the restore shortcut bring back pins and groups. |
+| **Restore in a new window** | Make the restore shortcut open the pack in a new window instead of the current one. |
 | **Ask before opening many tabs** | Tab Packs asks for confirmation above 20 tabs by default. You can change the limit or disable the prompt. |
 | **Pack order** | Drag packs into order or sort by name or most recently opened. Click a pack to see its links. Use the pencil to rename it. |
 | **Undo deletes** | Recover deleted packs and links within 15 seconds. If you turn this off, Tab Packs asks you to confirm manual deletions. |
@@ -72,7 +72,6 @@ Chrome stores saved links and titles as bookmarks. If you sync bookmarks, Chrome
 | `bookmarks` | Create, find, update and remove bookmark folders and links. |
 | `storage` | Remember preferences, pack details and Undo information. |
 | `contextMenus`, `clipboardWrite`, `offscreen` | Copy selected links from a menu even when the popup is closed. |
-| `scripting` and optional access to all sites | **Read page titles** can check a page’s title and metadata when saving. It starts off. You can save packs using the titles Chrome already provides without granting site access. |
 
 ## Development
 

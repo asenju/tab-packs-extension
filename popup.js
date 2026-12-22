@@ -526,10 +526,10 @@ async function listPacks(startup = false) {
       applySettings(response.settings);
       if (response.notice) byId("notice").textContent = response.notice;
       showPendingRestore(response.pendingRestore);
-      // Both histories are newest first. Keep the older records for retries.
+      // Deletions are newest first. Keep the older records for retries.
       const save = response.saves?.[0], deletion = response.deletes?.[0];
-      if (save && (!deletion || save.at > deletion.at)) showUndo(save, "save");
-      else if (deletion) showUndo(deletion, "delete");
+      if (save) showUndo(save, "save");
+      if (deletion && (!save || deletion.at > save.at)) showUndo(deletion, "delete");
     }
     byId("loadFailure").hidden = true;
     byId("loadError").textContent = "";
@@ -571,20 +571,24 @@ function describeSaveResult(res) {
 }
 
 
-let activeUndo = null;
+const undos = {};
 
-function clearUndo() {
-  if (!activeUndo) return;
-  clearTimeout(activeUndo.timer);
-  activeUndo.row.remove();
-  activeUndo = null;
+function clearUndo(kind) {
+  const undo = undos[kind];
+  if (!undo) return;
+  clearTimeout(undo.timer);
+  undo.row.remove();
+  delete undos[kind];
 }
 
 function showUndo(record, kind) {
   const save = kind === "save";
   const key = kind + "-" + (save ? record.folderId || record.at : record.id);
-  if (activeUndo?.row.id === "undo-" + key) return;
-  clearUndo();
+  if (undos[kind]?.row.id === "undo-" + key) return;
+  // One timed offer at a time. The last save stays behind as a quiet button.
+  if (save) clearUndo("delete");
+  else undos.save?.settle();
+  clearUndo(kind);
   byId("saveStatus").textContent = "";
   const row = document.createElement("div");
   row.id = "undo-" + key;
@@ -596,29 +600,38 @@ function showUndo(record, kind) {
   row.append(label, button);
   if (save) row.className = "status-line";
   byId(save ? "saveUndos" : "undoList").prepend(row);
-  const timer = setTimeout(() => {
-    clearUndo();
-    if (save && !byId("saveStatus").textContent) byId("saveStatus").textContent = label.textContent;
-  }, record.remainingMs);
-  activeUndo = { row, timer };
+  const settle = () => {
+    if (button.textContent !== "Undo") return;
+    clearTimeout(undo.timer);
+    if (!byId("saveStatus").textContent) byId("saveStatus").textContent = label.textContent;
+    label.textContent = "";
+    row.className = "undo-last";
+    button.textContent = "Undo last save";
+    button.title = `Reopen the tabs closed when you saved “${record.label}”`;
+  };
+  const undo = undos[kind] = { row, settle };
+  if (save && !record.remainingMs) {
+    label.textContent = "";
+    settle();
+  } else undo.timer = setTimeout(save ? settle : () => clearUndo(kind), record.remainingMs);
   button.addEventListener("click", () => withButton(button, async () => {
     if (save) {
-      const res = await requestOpen({ action: "undoLastSave", folderId: record.folderId, at: record.at }, record.count);
-      if (!res || activeUndo?.row !== row) return;
+      // The worker counts what is still closed and asks if that is many.
+      const res = await requestOpen({ action: "undoLastSave", folderId: record.folderId, at: record.at }, 0);
+      if (!res || undos.save?.row !== row) return;
       const reused = res.reused ? " " + plural(res.reused, "tab") +
         (res.reused === 1 ? " was" : " were") + " already open." : "";
       const summary = "Reopened " + plural(res.reopened, "tab") + "." + reused + (res.warning ? " " + res.warning : "");
       if (res.failed) {
-        record.count = res.failed;
         label.textContent = summary + ` Retry the remaining ${res.failed}.`;
         return;
       }
-      byId("saveStatus").textContent = summary + ` The pack “${res.label}” is still saved.`;
+      byId("saveStatus").textContent = summary + (res.packTitle ? ` The pack “${res.packTitle}” is still saved.` : "");
     } else {
       await sendRequest({ action: "undoDelete", id: record.id }, 60000);
       await listPacks();
     }
-    if (activeUndo?.row === row) clearUndo();
+    if (undos[kind]?.row === row) clearUndo(kind);
   }));
 }
 
@@ -632,7 +645,10 @@ async function onSavePack() {
     byId("labelInput").value = "";
     result.textContent = res.undoMs ? "" : describeSaveResult(res);
     if (res.undoMs) showUndo({ ...res, remainingMs: res.undoMs }, "save");
-    else clearUndo();
+    else {
+      clearUndo("save");
+      clearUndo("delete");
+    }
     if (settings.sortPacks !== "manual" || !byId("loadFailure").hidden || packs.some(p => p.id === res.folderId)) {
       await listPacks();
     } else {

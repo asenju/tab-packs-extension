@@ -310,30 +310,6 @@ test("open in new window restores pinned tabs and groups, and old packs open pla
   assert.equal(calls.grouped.length, 0);
 });
 
-test("closing pages counts only successful removals and preserves pinned tabs", async () => {
-  const url = "https://example.test/fixture";
-  const removed = [];
-  const chrome = {
-    tabs: {
-      query: async () => [{id: 1, url}, {id: 2, url}, {id: 3, url, pinned: true}],
-      remove: async ids => {
-        for (const id of [].concat(ids)) {
-          if (id === 2) throw Error("This tab already closed.");
-          removed.push(id);
-        }
-      }
-    },
-    runtime: {onMessage: {addListener() {}}},
-    commands: {onCommand: {addListener() {}}}
-  };
-  const cx = vm.createContext({chrome, URL, console});
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../background.js"), "utf8"), cx);
-  const result = await vm.runInContext('closeUrl({url: "https://example.test/fixture"})', cx);
-  assert.equal(result.closed, 1);
-  assert.equal(result.failed, 1);
-  assert.deepEqual(removed, [1]);
-});
-
 test("undo can only reopen tabs Chrome confirmed it closed during save", async () => {
   const tabs = [1, 2].map(id => ({id, url: "https://example.test/" + id, title: "Page " + id}));
   const state = {};
@@ -355,7 +331,7 @@ test("undo can only reopen tabs Chrome confirmed it closed during save", async (
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../background.js"), "utf8"), cx);
   const result = await vm.runInContext('saveCurrentWindow({label: "Test", includePinned: false})', cx);
   assert.equal(result.savedCount, 2);
-  const undo = await vm.runInContext('getUndoableSave()', cx);
+  const undo = await vm.runInContext('lastSave().then(saveSummary)', cx);
   assert.equal(undo.count, 1);
   assert.equal(result.closeFailed, 1);
 });

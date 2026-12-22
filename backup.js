@@ -43,15 +43,18 @@ globalThis.PackBackup = (() => {
     return data;
   }
 
-  function copyNode(node, excludedIds) {
+  function copyNode(node, excludedIds, skip) {
     const { id, title } = node;
-    if (node.url && !isSavableUrl(node.url)) {
-      throw new Error("Backup stopped. A bookmark uses a URL other than http, https or file.");
+    if (node.url) {
+      // Restore only accepts web and file links, so leave anything else out.
+      if (isSavableUrl(node.url) && URL.canParse(node.url)) return { id, title, url: node.url };
+      skip(title || node.url.slice(0, 60));
+      return null;
     }
-    if (node.url) return { id, title, url: node.url };
     // A bookmark manager move can put the original shelf, or a folder of other
     // packs, inside a pack. Those packs already have their own entries.
-    const children = node.children.filter(child => !excludedIds.includes(child.id)).map(child => copyNode(child, excludedIds));
+    const children = node.children.filter(child => !excludedIds.includes(child.id))
+      .map(child => copyNode(child, excludedIds, skip)).filter(Boolean);
     return { id, title, children };
   }
 
@@ -62,12 +65,13 @@ globalThis.PackBackup = (() => {
   }
 
   const stateKeys = ["packOrder", "packLastOpened", "lastSavedFolderId"];
-  async function exportAll() {
+  async function exportAll(skipped = []) {
     const [folders, roots] = await Promise.all([packFolders(), findRootFolders()]);
     const state = await chrome.storage.local.get([...stateKeys, "bookshelfFolderId", ...folders.map(p => packMetaKey(p.id))]);
     // Store manual order in the array so it survives a change of Chrome profile.
     const packs = manualOrder(folders, state.packOrder).map(folder => {
-      const pack = copyNode(folder, [state.bookshelfFolderId, ...roots.map(r => r.id)]);
+      const pack = copyNode(folder, [state.bookshelfFolderId, ...roots.map(r => r.id)],
+        title => skipped.push({ pack: folder.title, title }));
       pack.lastOpened = state.packLastOpened?.[folder.id] || 0;
       const meta = state[packMetaKey(folder.id)];
       if (meta) {

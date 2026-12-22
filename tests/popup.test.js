@@ -59,8 +59,8 @@ function popup(send) {
 test("Manifest registers Settings with only the three new clipboard and menu permissions",()=>{
   const manifest=JSON.parse(read("manifest.json"));
   assert.deepEqual(manifest.options_ui,{page:"options.html",open_in_tab:true});
-  assert.deepEqual(manifest.permissions,["tabs","bookmarks","storage","tabGroups","scripting","favicon","contextMenus","clipboardWrite","offscreen"]);
-  assert.deepEqual(manifest.optional_host_permissions,["<all_urls>"]);
+  assert.deepEqual(manifest.permissions,["tabs","bookmarks","storage","tabGroups","favicon","contextMenus","clipboardWrite","offscreen"]);
+  assert.equal(manifest.optional_host_permissions, undefined);
   assert.match(read("popup.html"),/Settings/);
   assert.equal(manifest.background.service_worker, "background.js");
   assert.equal(manifest.host_permissions, undefined);
@@ -173,11 +173,9 @@ test("The popup starts checked and remembers its own pinned choice across opens"
   assert.deepEqual(saves, [true, false]);
 });
 
-test("On popup open, only the newest save or deletion offers Undo", async () => {
-  const saves = [3, 2, 1].map(n => ({
-    folderId: String(n), label: "Pack " + n, savedCount: 1, at: n * 1000, remainingMs: n * 1000
-  }));
+test("On popup open, the last save keeps a quiet Undo beside a newer deletion", async () => {
   for (const at of [2000, 4000]) {
+    const saves = [{ folderId: "3", label: "Pack 3", savedCount: 1, at: 3000, remainingMs: 3000 }];
     const deletes = [{ id: "d", label: "Deleted old pack", at, remainingMs: at }];
     const requests = [];
     const p = popup(message => {
@@ -187,15 +185,22 @@ test("On popup open, only the newest save or deletion offers Undo", async () => 
       return { reopened: 1, label: "Pack 3" };
     });
     await p.start();
-    assert.equal(p.undoRows().length, 1);
-    const [label, button] = p.undoRows()[0].children;
-    assert.match(label.textContent, at === 4000 ? /Deleted old pack/ : /Pack 3/);
-    await button.listeners.click();
-    assert.equal(requests.length, 1);
+    const rows = p.undoRows().map(row => row.children.map(c => c.textContent));
+    if (at === 2000) assert.match(rows.join(), /Pack 3.*,Undo$/);
+    else assert.deepEqual(rows.map(r => r.join("|")), ["|Undo last save", "Deleted old pack|Undo"]);
+    assert.equal(rows.length, at === 2000 ? 1 : 2);
+    await p.undoRows().at(-1).children[1].listeners.click();
     assert.equal(requests[0].action, at === 4000 ? "undoDelete" : "undoLastSave");
-    assert.equal(requests[0].id ?? requests[0].folderId, at === 4000 ? "d" : "3");
-    assert.equal(p.undoRows().length, 0);
+    assert.equal(p.undoRows().length, at === 4000 ? 1 : 0);
   }
+});
+
+test("A save older than the toast time offers only Undo last save, with no save message", async () => {
+  const p = popup(() => ({ packs: [], deletes: [],
+    saves: [{ folderId: "3", label: "Pack 3", savedCount: 1, at: 1, remainingMs: 0 }] }));
+  await p.start();
+  assert.deepEqual(p.undoRows()[0].children.map(c => c.textContent), ["", "Undo last save"]);
+  assert.equal(p.get("saveStatus").textContent, "");
 });
 
 test("A newer Undo replaces the previous row and cancels its expiry message", async () => {
@@ -206,15 +211,15 @@ test("A newer Undo replaces the previous row and cancels its expiry message", as
   const save = { folderId: "1", label: "First", savedCount: 2, remainingMs: 500 };
   p.ctx.showUndo(save, "save");
   p.ctx.showUndo({ id: "d", label: "Deleted", remainingMs: 1000 }, "delete");
-  assert.equal(p.undoRows().length, 1);
-  assert.equal(p.undoRows()[0].children[0].textContent, "Deleted");
+  assert.deepEqual(p.undoRows().map(row => row.children[1].textContent), ["Undo last save", "Undo"]);
+  assert.equal(p.undoRows()[1].children[0].textContent, "Deleted");
   assert.equal(timers.size, 1);
   p.ctx.showUndo({ ...save, folderId: "2", label: "Second" }, "save");
   assert.equal(p.undoRows().length, 1);
   assert.equal(timers.size, 1);
   for (const expire of timers.values()) expire();
   assert.match(p.get("saveStatus").textContent, /Second/);
-  assert.equal(p.undoRows().length, 0);
+  assert.deepEqual(p.undoRows().map(row => row.children[1].textContent), ["Undo last save"]);
 });
 
 test("Saving only protected tabs replaces an older Undo even though nothing closed", async () => {

@@ -63,6 +63,13 @@ function bookshelfNotice(count, preview = false) {
   return ` ${action} The Bookshelf is now in History Timeline; import this file there.`;
 }
 
+function skippedNotice(skipped = []) {
+  if (!skipped.length) return "";
+  const names = skipped.slice(0, 3).map(s => `“${s.title}” in “${s.pack}”`).join(", ");
+  const more = skipped.length > 3 ? ` and ${skipped.length - 3} more` : "";
+  return ` Skipped ${quantity(skipped.length, "bookmark")} that can’t be backed up (not a web or file link): ${names}${more}.`;
+}
+
 function statusLine(element, text, error = false) {
   element.className = error ? "muted porter-error" : "muted";
   element.textContent = text;
@@ -124,9 +131,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     backupBtn.disabled = true;
     statusLine(backupResult, "Preparing backup…");
     try {
-      const { data } = await sendRequest({ action: "exportBackup" }, 60000);
+      const { data, skipped } = await sendRequest({ action: "exportBackup" }, 60000);
       downloadJSON(PackBackup.validate(data), "tab-packs");
-      statusLine(backupResult, `Started download for ${quantity(data.packs.length, "pack")}.`);
+      statusLine(backupResult, `Started download for ${quantity(data.packs.length, "pack")}.` + skippedNotice(skipped));
     } catch (error) { statusLine(backupResult, error.message, true); }
     finally { backupBtn.disabled = false; }
   });

@@ -292,7 +292,12 @@ globalThis.PackPins ??= (() => {
     // Navigation doesn't change a pin's original key, but only an exact live
     // URL can satisfy a bookmark. Never skip the first tab of a new window.
     const pinned = new Set(existing.filter(t => t.pinned).map(urlOf));
-    return entries.filter((entry, i) => {
+    const known = await index();
+    const shared = new Set(existing.filter(t => t.pinned).map(t => known[t.id]?.url));
+    // This window's shared pin may have navigated. Open the page, but don't
+    // give the window a second pin for it.
+    return entries.map(entry => entry.pinned && shared.has(entry.url) && !pinned.has(entry.url)
+      ? { ...entry, pinned: false } : entry).filter((entry, i) => {
       if (!entry.pinned && (entry.groupKey || !global.has(entry.url))) return true;
       if (pinned.has(entry.url) && !(firstTab && i === 0)) return false;
       if (entry.pinned) pinned.add(entry.url);
