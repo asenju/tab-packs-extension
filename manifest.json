@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Tab Packs",
   "description": "Save and restore windows as tab packs, copy tab links and keep pinned tabs in sync across windows.",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "permissions": [
     "tabs",
     "bookmarks",
