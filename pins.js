@@ -47,14 +47,24 @@ globalThis.PackPins ??= (() => {
     tracked = next;
   }
 
-  async function edit(current, operation) {
+  async function edit(current, operation, retryIf) {
     for (let attempt = 0; current(); attempt++) {
+      if (attempt && retryIf && (!await retryIf() || !current())) return;
       try { return await operation(); }
       catch (error) {
         if (attempt >= 40 || !/Tabs cannot be edited right now/i.test(error.message)) throw error;
         await new Promise(resolve => setTimeout(resolve, 50));
       }
     }
+  }
+
+  // While Chrome blocks an edit, the user can change the destination tab.
+  // Only adopting a new pin requires the URL to match. Tracked pins may navigate.
+  async function canRetry(id, windowId, pinUrl) {
+    const live = await chrome.tabs.get(id).catch(() => null);
+    if (live?.id !== id || live.windowId !== windowId || live.incognito || live.groupId >= 0) return false;
+    if (pinUrl === undefined) return live.pinned;
+    return !live.pinned && urlOf(live) === pinUrl && (!live.pendingUrl || live.pendingUrl === pinUrl);
   }
 
   // Plan once per window. Prefer the existing pin, then a matching open tab.
@@ -115,9 +125,18 @@ globalThis.PackPins ??= (() => {
               changed = true;
             }
           } else {
-            if (!tab.pinned) await edit(current, () => chrome.tabs.update(tab.id, { pinned: true }));
+            if (!tab.pinned) {
+              const pinned = await edit(current, () => chrome.tabs.update(tab.id, { pinned: true }),
+                () => canRetry(tab.id, windowId, url));
+              if (!pinned) {
+                delete final[tab.id];
+                changed = true;
+                continue;
+              }
+            }
             if (!tab.pinned || tab.index !== position) {
-              await edit(current, () => chrome.tabs.move(tab.id, { index: position }));
+              await edit(current, () => chrome.tabs.move(tab.id, { index: position }),
+                () => canRetry(tab.id, windowId));
             }
           }
         } catch (error) {
