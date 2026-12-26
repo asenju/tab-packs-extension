@@ -141,9 +141,11 @@ async function packFolders() {
   return packs.flat();
 }
 
-async function listSessions(settings) {
+async function listSessions(settings, ordering) {
   const [folders, stored, prefs] = await Promise.all([
-    packFolders(), chrome.storage.local.get(["packOrder", "packLastOpened"]), settings || readSettings()
+    packFolders(),
+    ordering ?? chrome.storage.local.get(["packOrder", "packLastOpened"]),
+    settings || readSettings()
   ]);
   const order = new Map((Array.isArray(stored.packOrder) ? stored.packOrder : []).map((id, i) => [String(id), i]));
   const packs = folders.map(p => ({
@@ -698,11 +700,12 @@ async function openMany(message) {
 }
 
 async function getPopupState() {
-  const settings = readSettings();
+  const ordering = chrome.storage.local.get(["packOrder", "packLastOpened", ...Object.keys(PackSettings.defaults)]);
+  const settings = ordering.then(PackSettings.normalize);
   const state = recovery.then(() => Promise.all([
     lastSave(), PackDeletes.pending(), undoStorage().get(["popupNotice", "pendingRestore", "restoreJobs"])
   ])).catch(() => [null, [], { popupNotice: { at: Date.now(), text: "Couldn’t load Undo. Reopen Tab Packs to try again." } }]);
-  const [packs, prefs, [save, deletes, session]] = await Promise.all([listSessions(settings), settings, state]);
+  const [packs, prefs, [save, deletes, session]] = await Promise.all([listSessions(settings, ordering), settings, state]);
   const { popupNotice, pendingRestore, restoreJobs } = session;
   const active = Object.keys(restoreJobs || {}).length > 0;
   return {
