@@ -106,7 +106,6 @@ test("P2: startup sends one request and keeps both secondary lists empty",async(
 test("Message timeout, null and worker errors are visible, with no automatic retry",async()=>{
   for(const response of [new Promise(()=>{}),null,{error:"Could not read bookmarks"}]){
     const p=popup(()=>response);
-    assert.equal(typeof p.ctx.sendRequest,"function");
     await assert.rejects(p.ctx.sendRequest({action:"saveCurrentWindow"},10),/timed out|reply|Could not read/i);
     assert.equal(p.calls.length,1);
   }
@@ -119,7 +118,6 @@ test("R11: expansion rejects an invalid items reply instead of treating it as an
 
 test("R17: declining a large pack confirmation does not send a restore",async()=>{
   const p=popup(()=>({accepted:true}));
-  assert.equal(typeof p.ctx.requestOpen,"function");
   assert.equal(await p.ctx.requestOpen({action:"openSession",folderId:"pack"},21),null);
   assert.deepEqual(p.calls,[]);
 });

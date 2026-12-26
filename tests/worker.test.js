@@ -148,7 +148,6 @@ test("P2: one popup snapshot, one tree, and no hidden links or favicon reads", a
 
 test("P3: upgrade clears only the disposable cache, and rerunning is harmless", async () => {
   const f=fixture({faviconCache:{abc:"data:x"}, packOrder:["1"], "packMeta:1":{groups:{}}, keep:"unrelated"});
-  assert.equal(typeof f.scope.migrateFaviconCache,"function");
   await f.scope.migrateFaviconCache();
   assert.equal(f.settings.faviconCache,undefined);
   const stored=structuredClone(f.settings);
@@ -481,7 +480,6 @@ test("R16: bookmark manager removals prune only affected order, dates and metada
     lastSavedFolderId:removed,[own]:{tabs:{}},[keep]:{tabs:{}}});
   const node=(await f.chrome.bookmarks.getSubTree(removed))[0];
   await f.chrome.bookmarks.removeTree(removed);
-  assert.equal(typeof f.scope.onBookmarkRemoved,"function");
   await f.scope.onBookmarkRemoved(removed,{node,parentId:node.parentId});
   assert.deepEqual(f.settings.packOrder,[other]);
   assert.deepEqual(f.settings.packLastOpened,{[other]:3});
@@ -593,7 +591,8 @@ test("Worker responds once even if the delayed restore fails after acceptance",a
 
 // The folder's name and location belong to the user. Each of these runs against
 // a renamed or moved folder, then checks that no other folder has appeared.
-const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+// The Chrome fakes resolve through promises. Drain their work before checking the result.
+const settle = () => new Promise(resolve => setImmediate(resolve));
 const titlesOf = list => Array.from(list, p => p.title);
 const folders = f => f.nodes.filter(n => !n.url).map(n => n.title);
 
@@ -728,7 +727,7 @@ test("A failed or slow folder lookup never creates or picks another folder", asy
   assert.deepEqual(f.settings, hint);
   assert.equal(f.tabs.length, 1);
 
-  f.chrome.bookmarks.get = async id => { await new Promise(resolve => setTimeout(resolve, 30)); return get(id); };
+  f.chrome.bookmarks.get = async id => { await settle(); return get(id); };
   const [state, saved] = await Promise.all([f.send("getPopupState"), f.send("saveCurrentWindow", {label: "Next"})]);
   assert.ok(titlesOf(state.packs).includes("Work"));
   assert.equal(f.nodes.find(n => n.id === saved.folderId).parentId, root);
@@ -890,7 +889,7 @@ test("Open with shared pins does not duplicate a pin already in the window", asy
   f.settings["packMeta:" + folderId] = { tabs: { [a.id]: { pinned: true, groupKey: "" } }, groups: {} };
   f.tab(a.url, { pinned: true });
   await f.send("openSession", { folderId, windowId: 3 });
-  await settle(); await settle();
+  await settle();
   assert.equal(f.tabs.filter(t => t.url === a.url).length, 1);
   assert.equal(f.tabs.length, 2);
 });
