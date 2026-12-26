@@ -419,6 +419,100 @@ test("Disabling mirroring while a retry checks the tab cancels the edit", async 
   assert.deepEqual(f.edits, []);
 });
 
+test("A delayed mirror close keeps a tab the user unpinned during the wait", async () => {
+  const f = browser();
+  const source = f.addWin(1, [pin(A)]);
+  const dest = f.addWin(2, [pin(A)]);
+  await f.enable();
+  const [mirror] = dest.tabs;
+  const remove = f.chrome.tabs.remove;
+  const attempts = busyOnce(f, "remove", () => { mirror.pinned = false; });
+  await remove(source.tabs[0].id);
+  await f.idle();
+  assert.deepEqual(dest.tabs, [mirror]);
+  assert.equal(attempts(), 1);
+  assert.deepEqual(f.session.data.pinTabs, {});
+});
+
+test("A delayed mirror close skips changed tabs but still closes a navigated pin in the batch", async () => {
+  const f = browser();
+  const source = f.addWin(1, [pin(A)]);
+  const dest = f.addWin(2, [pin(A), pin(A), pin(A), pin(B)]);
+  const popup = f.addWin(3, [], {type:"popup"});
+  await f.enable();
+  const [moved, grouped, navigated, unrelated] = dest.tabs;
+  const remove = f.chrome.tabs.remove;
+  const attempts = busyOnce(f, "remove", () => {
+    popup.tabs.push(dest.tabs.shift());
+    moved.windowId = popup.id;
+    grouped.groupId = 0;
+    navigated.url = C;
+  });
+  await remove(source.tabs[0].id);
+  await f.idle();
+  assert.equal(attempts(), 2);
+  assert.deepEqual(f.edits.filter(e => e[0] === "remove").slice(1), [["remove", navigated.id]]);
+  assert.deepEqual(dest.tabs, [grouped, unrelated]);
+  assert.deepEqual(popup.tabs, [moved]);
+  assert.deepEqual(f.session.data.pinTabs, {});
+  assert.equal(f.session.data.pinError, undefined);
+});
+
+test("A delayed mirror unpin skips a tab that moved to another window", async () => {
+  const f = browser();
+  const source = f.addWin(1, [pin(A)]);
+  const dest = f.addWin(2, [pin(A)]);
+  const popup = f.addWin(3, [], {type:"popup"});
+  await f.enable();
+  const update = f.chrome.tabs.update;
+  const attempts = busyOnce(f, "update", () => {
+    popup.tabs.push(dest.tabs.pop());
+    popup.tabs[0].windowId = popup.id;
+  });
+  await update(source.tabs[0].id, {pinned:false});
+  await f.idle();
+  assert.equal(attempts(), 1);
+  assert.deepEqual(f.pins(popup), [A]);
+  assert.deepEqual(f.session.data.pinTabs, {});
+});
+
+test("Disabling sharing during a mirror close retry cancels the close", async () => {
+  const f = browser();
+  const source = f.addWin(1, [pin(A)]);
+  const dest = f.addWin(2, [pin(A)]);
+  await f.enable();
+  const {get, remove} = f.chrome.tabs;
+  const attempts = busyOnce(f, "remove", () => {});
+  let disabling;
+  f.chrome.tabs.get = id => {
+    disabling = f.enable(false);
+    return get(id);
+  };
+  await remove(source.tabs[0].id);
+  await f.idle();
+  await disabling;
+  assert.equal(attempts(), 1);
+  assert.deepEqual(f.pins(dest), [A]);
+  assert.equal(f.session.data.pinTabs, undefined);
+});
+
+test("Uncontended mirror close and unpin use the original snapshot", async () => {
+  const f = browser();
+  const source = f.addWin(1, [pin(A), pin(B)]);
+  const dest = f.addWin(2, [pin(A), pin(B)]);
+  await f.enable();
+  let reads = 0;
+  const get = f.chrome.tabs.get;
+  f.chrome.tabs.get = id => { reads++; return get(id); };
+  await f.chrome.tabs.update(source.tabs[1].id, {pinned:false});
+  await f.idle();
+  await f.chrome.tabs.remove(source.tabs[0].id);
+  await f.idle();
+  assert.equal(reads, 0);
+  assert.deepEqual(dest.tabs.map(t => [t.url, t.pinned]), [[B, false]]);
+  assert.deepEqual(f.session.data.pinTabs, {});
+});
+
 test("Switching off cancels a pending tab edit retry and keeps an intentionally empty list on resume", async () => {
   const f = browser();
   const first = f.addWin(1, [pin(A)]);

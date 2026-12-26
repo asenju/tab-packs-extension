@@ -105,12 +105,20 @@ globalThis.PackPins ??= (() => {
     const failures = [];
     await Promise.all(plans.map(async ({windowId, release, ensure}) => {
       if (close && release.length) {
-        try { await edit(current, () => chrome.tabs.remove(release)); }
-        catch (error) { failures.push(error); }
+        try {
+          // A busy retry can drop changed tabs, never add them back to the close.
+          await edit(current, () => chrome.tabs.remove(release), async () => {
+            const valid = await Promise.all(release.map(id => canRetry(id, windowId)));
+            release = release.filter((_, i) => valid[i]);
+            return release.length > 0;
+          });
+        } catch (error) { failures.push(error); }
       } else {
         for (const id of release) {
-          try { await edit(current, () => chrome.tabs.update(id, { pinned: false })); }
-          catch (error) { failures.push(error); }
+          try {
+            await edit(current, () => chrome.tabs.update(id, { pinned: false }),
+              () => canRetry(id, windowId));
+          } catch (error) { failures.push(error); }
         }
       }
       for (const { url, position, tab } of ensure) {
