@@ -146,7 +146,7 @@ test("P2: one popup snapshot, one tree, and no hidden links or favicon reads", a
   assert.ok(!f.chrome.storage.local.reads.flat().includes("faviconCache"));
 });
 
-test("An empty popup reads root hints, preferences with ordering, and Undo once each", async () => {
+test("An empty popup batches preferences with ordering and keeps Undo reads separate", async () => {
   const f = fixture({ confirmThreshold: -1, sortPacks: "recent", packOrder: ["old"] });
   await settle();
   const { local, session } = f.chrome.storage;
@@ -155,7 +155,47 @@ test("An empty popup reads root hints, preferences with ordering, and Undo once 
   assert.equal(state.settings.confirmThreshold, 20);
   assert.equal(state.settings.sortPacks, "recent");
   assert.ok(!("packOrder" in state.settings));
-  assert.deepEqual([local.reads.length, session.reads.length], [2, 1]);
+  assert.equal(local.reads.length, 2);
+  assert.deepEqual(structuredClone(session.reads), [
+    "lastSaveUndo", "deleteUndoIndex", ["popupNotice", "pendingRestore", "restoreJobs"]
+  ]);
+});
+
+test("Popup sorting follows current preferences without changing standalone pack lists", async () => {
+  const f = fixture();
+  const z = await f.pack("Z"), a = await f.pack("A"), b = await f.pack("B");
+  f.settings.packOrder = [z, b, a];
+  f.settings.packLastOpened = { [b]: 10, [a]: 5 };
+  await settle();
+  const { local, session } = f.chrome.storage;
+  for (const [sort, expected] of [["manual", [z, b, a]], ["name", [a, b, z]], ["recent", [b, a, z]]]) {
+    f.settings.sortPacks = sort;
+    local.reads.length = session.reads.length = 0;
+    const state = await f.send("getPopupState");
+    assert.equal(state.settings.sortPacks, sort);
+    assert.deepEqual(Array.from(state.packs, p => p.id), expected);
+    assert.deepEqual([local.reads.length, session.reads.length], [3, 3]);
+    local.reads.length = session.reads.length = 0;
+    assert.deepEqual(Array.from(await f.send("listSessions"), p => p.id), expected);
+    assert.deepEqual([local.reads.length, session.reads.length], [4, 0]);
+  }
+});
+
+test("A failed popup settings read can retry with fresh preferences and pack order", async () => {
+  const f = fixture();
+  const first = await f.pack("First"), second = await f.pack("Second");
+  const { local } = f.chrome.storage;
+  const get = local.get;
+  local.get = async function(keys) {
+    if (keys.includes("packOrder")) throw Error("Storage busy");
+    return get.call(this, keys);
+  };
+  assert.match((await f.send("getPopupState")).error, /Storage busy/);
+  local.get = get;
+  Object.assign(f.settings, { packOrder: [first, second], confirmThreshold: 8 });
+  const state = await f.send("getPopupState");
+  assert.equal(state.settings.confirmThreshold, 8);
+  assert.deepEqual(Array.from(state.packs, p => p.id), [first, second]);
 });
 
 test("Popup Undo skips empty saves, expired deletes and shelf entries without pruning", async () => {
@@ -167,10 +207,18 @@ test("Popup Undo skips empty saves, expired deletes and shelf entries without pr
     { id: "legacy", parentId: "shelf", until },
     { id: "current", parentId: "root", until }
   ];
+  await settle();
+  const { local, session } = f.chrome.storage;
+  local.reads.length = session.reads.length = 0;
   const state = await f.send("getPopupState");
   assert.equal(state.saves.length, 0);
   assert.deepEqual(Array.from(state.deletes, d => d.id), ["current"]);
   assert.equal(f.session.deleteUndoIndex.length, 3);
+  assert.deepEqual([local.reads.length, session.reads.length], [3, 3]);
+  f.session.deleteUndoIndex = [{ id: "old", parentId: "root", until: 0 }];
+  local.reads.length = session.reads.length = 0;
+  assert.equal((await f.send("getPopupState")).deletes.length, 0);
+  assert.deepEqual([local.reads.length, session.reads.length], [2, 3]);
 });
 
 test("Without session storage, popup Undo reads local saves but never a local delete index", async () => {
@@ -179,11 +227,14 @@ test("Without session storage, popup Undo reads local saves but never a local de
     deleteUndoIndex: [{ id: "old", parentId: "root", until: Date.now() + 15000 }]
   });
   await settle();
+  const { local, session } = f.chrome.storage;
+  local.reads.length = session.reads.length = 0;
   delete f.chrome.storage.session;
   const state = await f.send("getPopupState");
   assert.equal(state.saves[0].label, "Work");
   assert.equal(state.deletes.length, 0);
-  assert.ok(!f.chrome.storage.local.reads.flat().includes("deleteUndoIndex"));
+  assert.deepEqual([local.reads.length, session.reads.length], [4, 0]);
+  assert.ok(!local.reads.flat().includes("deleteUndoIndex"));
 });
 
 test("P3: upgrade clears only the disposable cache, and rerunning is harmless", async () => {

@@ -141,17 +141,19 @@ async function packFolders() {
   return packs.flat();
 }
 
-async function readPackList() {
-  const keys = ["packOrder", "packLastOpened", ...Object.keys(globalThis.PackSettings?.defaults ?? {})];
-  const [folders, stored] = await Promise.all([packFolders(), chrome.storage.local.get(keys)]);
-  const prefs = globalThis.PackSettings?.normalize?.(stored) ?? await readSettings();
+async function listSessions(settings, ordering) {
+  const [folders, stored, prefs] = await Promise.all([
+    packFolders(),
+    ordering ?? chrome.storage.local.get(["packOrder", "packLastOpened"]),
+    settings || readSettings()
+  ]);
   const order = new Map((Array.isArray(stored.packOrder) ? stored.packOrder : []).map((id, i) => [String(id), i]));
   const packs = folders.map(p => ({
     id: p.id, title: p.title, dateAdded: p.dateAdded || 0,
     lastOpened: stored.packLastOpened?.[p.id] || 0,
     count: (p.children || []).filter(k => !!k.url).length
   }));
-  packs.sort((a, b) => {
+  return packs.sort((a, b) => {
     if (prefs.sortPacks === "name") {
       const byName = a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: "base" });
       if (byName) return byName;
@@ -159,11 +161,6 @@ async function readPackList() {
     if (prefs.sortPacks === "recent" && a.lastOpened !== b.lastOpened) return b.lastOpened - a.lastOpened;
     return (order.get(a.id) ?? -1) - (order.get(b.id) ?? -1) || b.dateAdded - a.dateAdded;
   });
-  return { packs, settings: prefs };
-}
-
-async function listSessions() {
-  return (await readPackList()).packs;
 }
 
 async function filterPacks({ query }) {
@@ -401,8 +398,8 @@ async function saveCurrentWindow({ label, includePinned, windowId, shortcut = fa
   finally { savingWindows.delete(target); }
 }
 
-async function lastSave(stored) {
-  const record = (stored ?? await undoStorage().get(UNDO_SAVE_KEY))[UNDO_SAVE_KEY];
+async function lastSave() {
+  const record = (await undoStorage().get(UNDO_SAVE_KEY))[UNDO_SAVE_KEY];
   return record?.tabs?.length ? record : null;
 }
 
@@ -703,17 +700,16 @@ async function openMany(message) {
 }
 
 async function getPopupState() {
-  const state = recovery.then(async () => {
-    const keys = [UNDO_SAVE_KEY, "popupNotice", "pendingRestore", "restoreJobs"];
-    if (chrome.storage.session) keys.push(PackDeletes.indexKey);
-    const session = await undoStorage().get(keys);
-    return [await lastSave(session), await PackDeletes.pending(session), session];
-  }).catch(() => [null, [], { popupNotice: { at: Date.now(), text: "Couldn’t load Undo. Reopen Tab Packs to try again." } }]);
-  const [list, [save, deletes, session]] = await Promise.all([readPackList(), state]);
+  const ordering = chrome.storage.local.get(["packOrder", "packLastOpened", ...Object.keys(PackSettings.defaults)]);
+  const settings = ordering.then(PackSettings.normalize);
+  const state = recovery.then(() => Promise.all([
+    lastSave(), PackDeletes.pending(), undoStorage().get(["popupNotice", "pendingRestore", "restoreJobs"])
+  ])).catch(() => [null, [], { popupNotice: { at: Date.now(), text: "Couldn’t load Undo. Reopen Tab Packs to try again." } }]);
+  const [packs, prefs, [save, deletes, session]] = await Promise.all([listSessions(settings, ordering), settings, state]);
   const { popupNotice, pendingRestore, restoreJobs } = session;
   const active = Object.keys(restoreJobs || {}).length > 0;
   return {
-    ...list, saves: save ? [saveSummary(save)] : [], deletes,
+    packs, settings: prefs, saves: save ? [saveSummary(save)] : [], deletes,
     notice: active ? "Opening tabs…" : Date.now() - popupNotice?.at < 300000 ? popupNotice.text : "",
     pendingRestore: Date.now() - pendingRestore?.at < 60000 ? pendingRestore : null
   };
