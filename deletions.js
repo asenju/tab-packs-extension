@@ -9,9 +9,9 @@ globalThis.PackDeletes = (() => {
   const local = () => chrome.storage.local;
   const stale = () => new Error("These bookmarks changed. Refresh the list and try again.");
 
-  async function index(prune = false) {
+  async function index(prune = false, stored) {
     if (!session()) return [];
-    const entries = (await session().get(INDEX))[INDEX] || [];
+    const entries = (stored ?? await session().get(INDEX))[INDEX] || [];
     const now = Date.now();
     const live = entries.filter(item => item.until > now);
     if (prune && live.length !== entries.length) {
@@ -25,8 +25,8 @@ globalThis.PackDeletes = (() => {
     return { id, label, at: until - TTL, remainingMs: Math.max(0, until - Date.now()) };
   }
 
-  async function pending() {
-    const entries = await index();
+  async function pending(stored) {
+    const entries = await index(false, stored);
     if (!entries.length) return [];
     // Old versions also staged deletions from the shelf. Leave those records alone.
     const { bookshelfFolderId } = await local().get("bookshelfFolderId");
@@ -289,5 +289,5 @@ globalThis.PackDeletes = (() => {
     return { restored: data.nodes.length };
   }
 
-  return { remove, pending, undo };
+  return { remove, pending, undo, indexKey: INDEX };
 })();

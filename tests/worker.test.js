@@ -146,6 +146,46 @@ test("P2: one popup snapshot, one tree, and no hidden links or favicon reads", a
   assert.ok(!f.chrome.storage.local.reads.flat().includes("faviconCache"));
 });
 
+test("An empty popup reads root hints, preferences with ordering, and Undo once each", async () => {
+  const f = fixture({ confirmThreshold: -1, sortPacks: "recent", packOrder: ["old"] });
+  await settle();
+  const { local, session } = f.chrome.storage;
+  local.reads.length = session.reads.length = 0;
+  const state = await f.send("getPopupState");
+  assert.equal(state.settings.confirmThreshold, 20);
+  assert.equal(state.settings.sortPacks, "recent");
+  assert.ok(!("packOrder" in state.settings));
+  assert.deepEqual([local.reads.length, session.reads.length], [2, 1]);
+});
+
+test("Popup Undo skips empty saves, expired deletes and shelf entries without pruning", async () => {
+  const f = fixture({ bookshelfFolderId: "shelf" });
+  const until = Date.now() + 15000;
+  f.session.lastSaveUndo = { tabs: [] };
+  f.session.deleteUndoIndex = [
+    { id: "old", parentId: "root", until: 0 },
+    { id: "legacy", parentId: "shelf", until },
+    { id: "current", parentId: "root", until }
+  ];
+  const state = await f.send("getPopupState");
+  assert.equal(state.saves.length, 0);
+  assert.deepEqual(Array.from(state.deletes, d => d.id), ["current"]);
+  assert.equal(f.session.deleteUndoIndex.length, 3);
+});
+
+test("Without session storage, popup Undo reads local saves but never a local delete index", async () => {
+  const f = fixture({
+    lastSaveUndo: { at: Date.now(), label: "Work", tabs: [{ url: "https://page.test/" }] },
+    deleteUndoIndex: [{ id: "old", parentId: "root", until: Date.now() + 15000 }]
+  });
+  await settle();
+  delete f.chrome.storage.session;
+  const state = await f.send("getPopupState");
+  assert.equal(state.saves[0].label, "Work");
+  assert.equal(state.deletes.length, 0);
+  assert.ok(!f.chrome.storage.local.reads.flat().includes("deleteUndoIndex"));
+});
+
 test("P3: upgrade clears only the disposable cache, and rerunning is harmless", async () => {
   const f=fixture({faviconCache:{abc:"data:x"}, packOrder:["1"], "packMeta:1":{groups:{}}, keep:"unrelated"});
   await f.scope.migrateFaviconCache();
@@ -491,10 +531,16 @@ test("R16: bookmark manager removals prune only affected order, dates and metada
 test("Session storage failure still returns packs, with a visible warning about Undo",async()=>{
   const f=fixture();
   await f.pack("Work");
+  const get = f.chrome.storage.session.get;
   f.chrome.storage.session.get=async()=>{throw Error("Session unavailable");};
   const state=await f.send("getPopupState");
   assert.ok(state.packs?.length);
   assert.match(state.notice,/Undo/i);
+  assert.equal(state.saves.length, 0);
+  assert.equal(state.deletes.length, 0);
+  f.chrome.storage.session.get = get;
+  f.session.lastSaveUndo = { at: Date.now(), label: "Retry", tabs: [{ url: "https://page.test/" }] };
+  assert.equal((await f.send("getPopupState")).saves[0].label, "Retry");
 });
 
 test("R17: opening selected pages still honors the threshold and opt-out", async () => {
