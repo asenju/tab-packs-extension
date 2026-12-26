@@ -345,6 +345,80 @@ test("Copy messages use offscreen, ignore its own channel, and share one expirin
   assert.equal(f.marks.at(-1), "");
 });
 
+function busyOnce(f, method, change) {
+  const original = f.chrome.tabs[method];
+  let attempts = 0;
+  f.chrome.tabs[method] = async (...args) => {
+    if (++attempts === 1) {
+      change();
+      throw Error("Tabs cannot be edited right now");
+    }
+    return original(...args);
+  };
+  return () => attempts;
+}
+
+for (const [reason, change] of Object.entries({
+  navigated: {url:C}, navigating: {pendingUrl:C}, grouped: {groupId:0},
+  moved: {windowId:3}, pinned: {pinned:true}
+})) {
+  test("A delayed pin leaves a " + reason + " tab alone and forgets its provisional ID", async () => {
+    const f = browser();
+    const source = f.addWin(1, [pin(A)]);
+    const dest = f.addWin(2, [{url:B}, {url:A}]);
+    const candidate = dest.tabs[1];
+    const attempts = busyOnce(f, "update", () => Object.assign(candidate, change));
+    await f.enable();
+    assert.equal(attempts(), 1);
+    assert.equal(dest.tabs[1], candidate);
+    assert.equal(f.session.data.pinTabs[candidate.id], undefined);
+    f.restart();
+    await f.chrome.tabs.onRemoved.fire(candidate.id, {windowId:2, isWindowClosing:false});
+    assert.deepEqual(f.pins(source), [A]);
+  });
+}
+
+test("A delayed move leaves a newly unpinned tab where it is", async () => {
+  const f = browser();
+  f.addWin(1, [pin(A)]);
+  const dest = f.addWin(2, [pin(B), pin(A)]);
+  const attempts = busyOnce(f, "move", () => { dest.tabs[1].pinned = false; });
+  await f.enable();
+  assert.equal(attempts(), 1);
+  assert.deepEqual(dest.tabs.map(t => t.url), [B, A]);
+});
+
+test("A matching tab can still retry a pin and a navigated pin can retry a move", async () => {
+  const f = browser();
+  f.addWin(1, [pin(A)]);
+  const dest = f.addWin(2, [{url:B}, {url:A}]);
+  const candidate = dest.tabs[1];
+  const pinAttempts = busyOnce(f, "update", () => {});
+  const moveAttempts = busyOnce(f, "move", () => { candidate.url = C; });
+  await f.enable();
+  assert.deepEqual([pinAttempts(), moveAttempts()], [2, 2]);
+  assert.equal(dest.tabs[0], candidate);
+  assert.equal(candidate.pinned, true);
+  assert.equal(f.session.data.pinTabs[candidate.id].url, A);
+});
+
+test("Disabling mirroring while a retry checks the tab cancels the edit", async () => {
+  const f = browser();
+  f.addWin(1, [pin(A)]);
+  f.addWin(2, [{url:A}]);
+  const attempts = busyOnce(f, "update", () => {});
+  const get = f.chrome.tabs.get;
+  let disabling;
+  f.chrome.tabs.get = id => {
+    disabling = f.enable(false);
+    return get(id);
+  };
+  await f.enable();
+  await disabling;
+  assert.equal(attempts(), 1);
+  assert.deepEqual(f.edits, []);
+});
+
 test("Switching off cancels a pending tab edit retry and keeps an intentionally empty list on resume", async () => {
   const f = browser();
   const first = f.addWin(1, [pin(A)]);
