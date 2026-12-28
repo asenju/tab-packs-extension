@@ -77,7 +77,9 @@ globalThis.PackBackup = (() => {
       if (meta) {
         const tabs = Object.fromEntries(pack.children.filter(k => k.url && meta.tabs?.[k.id])
           .map(k => [k.id, meta.tabs[k.id]]));
-        pack.packMeta = { tabs, groups: meta.groups || {} };
+        const used = new Set(Object.values(tabs).map(t => t.groupKey));
+        const groups = Object.fromEntries(Object.entries(meta.groups || {}).filter(([key]) => used.has(key)));
+        pack.packMeta = { tabs, groups };
       }
       return pack;
     });

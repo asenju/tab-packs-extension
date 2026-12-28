@@ -94,6 +94,15 @@ test("Porter backup round trip keeps a namesake pack, nested links, pins, group,
   assert.equal(store.lastSavedFolderId, "work");
 });
 
+test("A backup omits a group after its last bookmark is removed", async () => {
+  const { api, chrome } = library();
+  await chrome.bookmarks.remove("link2");
+  const data = await api.exportAll();
+  const meta = data.packs.find(p => p.id === "work").packMeta;
+  assert.equal(meta.tabs.link.pinned, true);
+  assert.deepEqual(Object.keys(meta.groups), []);
+});
+
 test("import into an empty library retargets the last-saved pack to its new id", async () => {
   const { api, root, shelf, store } = library();
   const data = await api.exportAll();
